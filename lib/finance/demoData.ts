@@ -76,5 +76,5 @@ export const DEMO_SUMMARY: FinanceSummary = {
     { id: 'g1', name: 'Notgroschen', targetEur: 85508, savedEur: 3302 },
     { id: 'g2', name: 'Großes Ziel', targetEur: 86852, savedEur: 13315 },
   ],
-  sources: { database: true, yahoo: true, metals: true, coingecko: true, bridge: true, ai: false },
+  sources: { database: true, yahoo: true, metals: true, coingecko: true, bridge: true },
 };

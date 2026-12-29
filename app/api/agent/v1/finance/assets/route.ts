@@ -15,10 +15,13 @@ export const GET = agentRoute(async ({ params, warn }) => {
   const existing = results.filter((item) => item.kind === 'existing');
   const market = results.filter((item) => item.kind === 'market');
   if (!market.length) warn.add('market_search', 'Keine neuen Börsen-Treffer (Yahoo leer oder nicht erreichbar).');
+  if (/gold|silber|silver|platin|palladium|münze|barren|unze|philharmoniker|krügerrand|krugerrand|maple|dukat/i.test(query)) {
+    warn.add('metals', 'Münzen und Barren stehen nicht an der Börse. Neue Stücke mit finance_add_trade und metal, name, fine_grams buchen.');
+  }
   return {
     in_ledger: existing.map((item) => item.kind === 'existing' ? {
       asset_id: item.assetId, name: item.name, asset_class: item.cls, symbol: item.symbol ?? null, identifier: item.identifier,
-      held: item.held, shares: item.shares,
+      held: item.held, shares: item.shares, ...(item.fineGrams ? { fine_grams_per_piece: item.fineGrams } : {}),
     } : null),
     new_listings: market.map((item) => item.kind === 'market' ? {
       symbol: item.yahooSymbol, name: item.name, asset_class: item.cls, exchange: item.exchange ?? null,

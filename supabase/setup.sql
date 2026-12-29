@@ -35,7 +35,6 @@ create table if not exists private.finance_value_history (doc_id text primary ke
 create table if not exists private.finance_portfolio_meta (doc_id text primary key, data jsonb not null default '{}'::jsonb);
 create table if not exists private.finance_alerts (doc_id text primary key, data jsonb not null default '{}'::jsonb);
 create table if not exists private.business_bridge (doc_id text primary key, data jsonb not null default '{}'::jsonb);
-create table if not exists private.passage_log (doc_id text primary key, data jsonb not null default '{}'::jsonb);
 create table if not exists private.subscription_pushes (doc_id text primary key, data jsonb not null default '{}'::jsonb);
 create table if not exists private.push_subscriptions (doc_id text primary key, data jsonb not null default '{}'::jsonb);
 create table if not exists private.calendar_feeds (doc_id text primary key, data jsonb not null default '{}'::jsonb);
@@ -61,8 +60,13 @@ create table if not exists private.todo_tasks (
   updated_at timestamptz not null default now(),
   start_time text check (start_time is null or start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'),
   reminder integer check (reminder is null or reminder between 0 and 1440),
-  reminded_dates date[] not null default '{}'::date[]
+  reminded_dates date[] not null default '{}'::date[],
+  rolled_from date,
+  completed_at timestamptz
 );
+-- Für Datenbanken, die vor diesen Spalten angelegt wurden.
+alter table private.todo_tasks add column if not exists rolled_from date;
+alter table private.todo_tasks add column if not exists completed_at timestamptz;
 
 create index if not exists todo_tasks_active_date_idx
   on private.todo_tasks (scheduled_date, slot, sort_order)

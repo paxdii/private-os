@@ -27,6 +27,7 @@ export function ReturnsPanel({ returns, capital }: { returns: ReturnsSummary | n
       <Divider />
       <Row k="Realisiertes Netto" money={signedEur(r.netSum)} color={gainColor(r.netSum)} />
       <Row k="Gesamtergebnis" money={signedEur(r.netSum + r.unrealizedNet)} color={gainColor(r.netSum + r.unrealizedNet)} strong />
+      <p className="finance-footnote">IZF ohne Cash. Steuern und Gebühren auf Käufe und Verkäufe stecken schon in den Gewinnen und zählen im Ergebnis nur einmal.</p>
     </div>
   );
 }

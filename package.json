@@ -8,7 +8,10 @@
     "start": "next start",
     "lint": "eslint .",
     "setup": "node scripts/setup.mjs",
-    "check": "node scripts/check.mjs"
+    "check": "node scripts/check.mjs",
+    "demo": "node --import ./test/loader.mjs --experimental-transform-types --no-warnings test/stack/run.mjs",
+    "test": "node --import ./test/loader.mjs --experimental-transform-types --no-warnings --test \"test/unit/*.test.ts\"",
+    "test:api": "node --import ./test/loader.mjs --experimental-transform-types --no-warnings --test --test-concurrency=1 \"test/api/*.test.mjs\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -16,12 +19,9 @@
     "@supabase/supabase-js": "^2.45.0",
     "@tsparticles/engine": "^3.9.1",
     "@tsparticles/preset-confetti": "^3.2.0",
-    "@tsparticles/preset-fire": "^3.2.0",
-    "@tsparticles/react": "^3.0.0",
     "@types/canvas-confetti": "^1.9.0",
     "canvas-confetti": "^1.9.4",
     "fast-xml-parser": "^5.12.0",
-    "gsap": "^3.15.0",
     "ical.js": "^2.2.1",
     "jspdf": "^4.2.1",
     "motion": "^12.38.0",

@@ -8,18 +8,25 @@
 // - useCachedFetch(): SWR hook — paints cached data immediately, then revalidates
 //   in the background and swaps in fresh values when the network resolves.
 // - In-flight de-duplication: concurrent requests for the same URL share one fetch.
+//   After a write (bustCache / refresh) nobody joins a request that started before
+//   it, and an older answer never replaces a newer one.
 // - Bounded size (LRU-ish) so the Map can't grow without limit.
 import { useCallback, useEffect, useState } from 'react';
 
-type Entry = { data: unknown; at: number };
+type Entry = { data: unknown; at: number; seq: number };
 
 const store = new Map<string, Entry>();
 const inflight = new Map<string, Promise<unknown>>();
 const MAX_ENTRIES = 60;
+let sequence = 0;
+// Requests numbered up to here started before the last write to that prefix.
+const busted: { prefix: string; seq: number }[] = [];
+const outdated = (url: string, seq: number) => busted.some((b) => seq <= b.seq && url.startsWith(b.prefix));
 
-function setEntry(url: string, data: unknown) {
+function setEntry(url: string, data: unknown, seq: number) {
+  if (outdated(url, seq) || (store.get(url)?.seq ?? 0) > seq) return;
   store.delete(url); // re-insert to move to the end (most-recently-used)
-  store.set(url, { data, at: Date.now() });
+  store.set(url, { data, at: Date.now(), seq });
   if (store.size > MAX_ENTRIES) {
     const oldest = store.keys().next().value;
     if (oldest !== undefined) store.delete(oldest);
@@ -31,9 +38,10 @@ export function peekCache<T>(url: string): T | undefined {
   return store.get(url)?.data as T | undefined;
 }
 
-async function doFetch<T>(url: string): Promise<T> {
+async function doFetch<T>(url: string, force = false): Promise<T> {
   const existing = inflight.get(url);
-  if (existing) return existing as Promise<T>;
+  if (existing && !force) return existing as Promise<T>;
+  const seq = ++sequence;
   const promise = (async () => {
     const r = await fetch(url, { cache: 'no-store' });
     if (!r.ok) {
@@ -41,14 +49,14 @@ async function doFetch<T>(url: string): Promise<T> {
       throw Object.assign(new Error(`HTTP ${r.status}: ${text.slice(0, 120)}`), { status: r.status });
     }
     const data = (await r.json()) as T;
-    setEntry(url, data);
+    setEntry(url, data, seq);
     return data;
   })();
   inflight.set(url, promise);
   try {
     return (await promise) as T;
   } finally {
-    inflight.delete(url);
+    if (inflight.get(url) === promise) inflight.delete(url);
   }
 }
 
@@ -62,6 +70,10 @@ export async function fetchCached<T>(url: string, ttl = 60_000): Promise<T> {
 // Call before a reload that follows a mutation to get fresh data.
 export function bustCache(urlPrefix: string) {
   for (const k of [...store.keys()]) if (k.startsWith(urlPrefix)) store.delete(k);
+  for (const k of [...inflight.keys()]) if (k.startsWith(urlPrefix)) inflight.delete(k);
+  const known = busted.find((b) => b.prefix === urlPrefix);
+  if (known) known.seq = sequence;
+  else busted.push({ prefix: urlPrefix, seq: sequence });
 }
 
 type CachedFetchResult<T> = {
@@ -78,36 +90,28 @@ type CachedFetchResult<T> = {
  * revalidates in the background. Pass `null` as url to disable.
  */
 export function useCachedFetch<T>(url: string | null, ttl = 60_000): CachedFetchResult<T> {
-  const [data, setData] = useState<T | undefined>(() => (url ? peekCache<T>(url) : undefined));
-  const [loading, setLoading] = useState<boolean>(() => (url ? peekCache<T>(url) === undefined : false));
-  const [error, setError] = useState<Error | null>(null);
+  // The answer is kept together with its URL: after switching to another day the
+  // previous day's data must never be shown under the new one.
+  const [result, setResult] = useState<{ url: string; data?: T; error: Error | null } | null>(null);
 
   const revalidate = useCallback(
     async (force: boolean) => {
       if (!url) return;
       try {
-        const fresh = force ? await doFetch<T>(url) : await fetchCached<T>(url, ttl);
-        setData(fresh);
-        setError(null);
+        const data = force ? await doFetch<T>(url, true) : await fetchCached<T>(url, ttl);
+        // A slower, older answer must not undo a newer one that is already cached.
+        setResult({ url, data: peekCache<T>(url) ?? data, error: null });
       } catch (e) {
-        setError(e as Error);
-      } finally {
-        setLoading(false);
+        setResult((prev) => ({ url, data: prev?.url === url ? prev.data : peekCache<T>(url), error: e as Error }));
       }
     },
     [url, ttl],
   );
 
-  useEffect(() => {
-    if (!url) {
-      setLoading(false);
-      return;
-    }
-    const cached = peekCache<T>(url);
-    setData(cached); // instant paint (may be undefined on first ever load)
-    setLoading(cached === undefined);
-    void revalidate(false);
-  }, [url, revalidate]);
+  useEffect(() => { void revalidate(false); }, [revalidate]);
+  const refresh = useCallback(() => revalidate(true), [revalidate]);
 
-  return { data, loading, error, refresh: () => revalidate(true) };
+  const own = url && result?.url === url ? result : null;
+  const data = own ? own.data : url ? peekCache<T>(url) : undefined;
+  return { data, loading: !!url && data === undefined && !own?.error, error: own?.error ?? null, refresh };
 }

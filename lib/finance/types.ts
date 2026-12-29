@@ -72,8 +72,9 @@ export type BridgeDoc = {
 // ─── Prices ────────────────────────────────────────────────
 export type PriceMap = Record<string, number>;
 export type PriceResult = { prices: PriceMap; stale: boolean; fetchedAt: number };
-export type MarketQuote = { priceEur: number; previousCloseEur?: number; currency: string; asOf: number };
-export type QuoteResult = { quotes: Record<string, MarketQuote>; stale: boolean; fetchedAt: number };
+export type MarketQuote = { priceEur: number; previousCloseEur?: number; currency: string; asOf: number; fetchedAt?: number };
+/** `fetchedAt` is the oldest fetch among the requested symbols, `staleIds` those that could not be refreshed. */
+export type QuoteResult = { quotes: Record<string, MarketQuote>; staleIds: string[]; fetchedAt: number };
 
 export type FinanceAsset = {
   id: string;
@@ -206,13 +207,15 @@ export type FinanceActivity = {
   priceOriginal?: number;
   amountOriginal?: number;
   fxRate?: number;
+  usdRate?: number;         // USD per EUR on the trade day, for trades booked in EUR
 };
 
 export type ReturnsSummary = {
   portfolioValue: number;
   invested: number;
-  xirr: number | null;      // IZF, % (e.g. 4.27)
-  ttwror: number | null;    // %, e.g. 16.29
+  xirr: number | null;      // IZF of everything bought (without cash), % per year, e.g. 4.27
+  ttwror: number | null;    // %, whole period since ttwrorSince, e.g. 16.29
+  ttwrorSince?: string | null;
   realizedNet: number;
   unrealizedNet: number;
   totalNet: number;
@@ -220,7 +223,7 @@ export type ReturnsSummary = {
   interest: number;
   fees: number;
   taxes: number;
-  netSum: number;           // realized + dividends + interest − fees − taxes
+  netSum: number;           // realized + dividends + interest − charges not already inside those gains
 };
 
 export type CapitalFlows = {
@@ -275,6 +278,7 @@ export type FinanceSummary = {
   cashflow: Cashflow;
   goals: SavingsGoal[];
   stale: boolean;
+  stalePrices?: string[];   // names of the holdings valued at an older or no market price
   pricesAsOf?: number;
   portfolioReady: boolean;
   sources: {
@@ -283,6 +287,5 @@ export type FinanceSummary = {
     metals: boolean;
     coingecko: boolean;
     bridge: boolean;
-    ai: boolean;
   };
 };

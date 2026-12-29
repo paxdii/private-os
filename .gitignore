@@ -13,8 +13,7 @@ tsconfig.tsbuildinfo
 # Supabase by scripts/import-whoop-history.mjs; never committed.
 scripts/health-data/
 
-# Book source text for the daily passage. Only the generated corpus
-# (lib/passages/*.json) is committed — see scripts/build-passages.mjs.
+# Book source text, never committed.
 scripts/book-source/
 # next-agents-md
 .next-docs/

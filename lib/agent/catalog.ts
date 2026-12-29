@@ -11,6 +11,7 @@ import { MAX_RANGE_DAYS } from './range';
 import { RATE_LIMIT } from './auth';
 import { CURRENCY } from './format';
 import { writesEnabled } from './write/guard';
+import { WEEKLY_HABITS, dailyHabitsOn } from '@/lib/habits';
 import { DAILY_HABIT_KEYS, WEEKLY_HABIT_KEYS } from './write/habits';
 import { GOAL_CATEGORIES, GOAL_PERIODS, GOAL_STATUSES } from './write/goals';
 
@@ -55,12 +56,20 @@ export const ENDPOINTS: EndpointSpec[] = [
     path: `${BASE_PATH}/daily-brief`,
     domain: 'brief',
     title: 'Morgen-Briefing',
-    description: 'Alle für ein Morgen-Briefing relevanten Daten in einem Response: Gesundheit, Gewohnheiten, Ziele, Finanzen (kompakt), anstehende Abbuchungen, Tagespassage, XP und das letzte Tages-Journal.',
+    description: 'Alle für ein Morgen-Briefing relevanten Daten in einem Response: Aufgaben und Termine des Tages, Gesundheit, Gewohnheiten, Ziele, Finanzen (kompakt), anstehende Abbuchungen, XP und das letzte Tages-Journal.',
     params: [
       { ...DATE_PARAM, description: 'Tag, für den das Briefing gilt.' },
       { name: 'finance', type: 'boolean', description: 'Finanz-Block einschließen. Auf 0 setzen, wenn externe Kursabfragen zu langsam sind.', default: '1' },
     ],
-    returns: ['date', 'health', 'habits', 'goals', 'subscriptions', 'finance', 'passage', 'xp', 'journal', 'summary'],
+    returns: ['date', 'sources', 'tasks', 'health', 'habits', 'goals', 'subscriptions', 'finance', 'xp', 'journal', 'summary'],
+  },
+  {
+    path: `${BASE_PATH}/weekly-review`,
+    domain: 'review',
+    title: 'Wochenrückblick',
+    description: 'Eine Kalenderwoche neben denselben Wochentagen der Vorwoche: Gewohnheiten, Wochenziele, Schlaf und Erholung, erledigte Aufgaben, Ziele, Journal und Abbuchungen der nächsten 7 Tage. In der laufenden Woche zählt die Habit-Quote nur abgeschlossene Tage.',
+    params: [{ name: 'date', type: 'YYYY-MM-DD', description: 'Irgendein Tag der gewünschten Woche.', default: 'heute' }],
+    returns: ['week', 'compared_with', 'sources', 'days', 'habits', 'health', 'tasks', 'goals', 'journal', 'upcoming_charges', 'went_well', 'still_open', 'summary'],
   },
   {
     path: `${BASE_PATH}/health`,
@@ -71,13 +80,13 @@ export const ENDPOINTS: EndpointSpec[] = [
       DATE_PARAM, FROM_PARAM, TO_PARAM,
       { name: 'blood', type: 'boolean', description: 'Blutbild-Block einschließen.', default: '1' },
     ],
-    returns: ['snapshot', 'comparison', 'period_averages', 'previous_period', 'trend', 'workouts', 'blood', 'summary'],
+    returns: ['status', 'snapshot', 'comparison', 'period_averages', 'previous_period', 'trend', 'patterns', 'workouts', 'blood', 'summary'],
   },
   {
     path: `${BASE_PATH}/habits`,
     domain: 'habits',
     title: 'Gewohnheiten',
-    description: '9 Tages- und 3 Wochen-Gewohnheiten mit Serien, Bestserien, Erfüllungsquoten, Stimmung, Urlaubsmodus und perfekten Tagen.',
+    description: `${dailyHabitsOn().length} Tages- und ${WEEKLY_HABITS.length} Wochen-Gewohnheiten mit Serien, Bestserien, Erfüllungsquoten, Stimmung, Urlaubsmodus und perfekten Tagen.`,
     params: [DATE_PARAM, FROM_PARAM, TO_PARAM],
     returns: ['day', 'daily', 'weekly', 'totals', 'paused_months', 'summary'],
   },
@@ -124,7 +133,7 @@ export const ENDPOINTS: EndpointSpec[] = [
       { name: 'open', type: 'boolean 0|1', description: 'Nur offene Aufgaben (mit date: offen an diesem Tag).', default: '0' },
       { name: 'inbox', type: 'boolean 0|1', description: 'Nur ungeplante Aufgaben der To-do-Liste (date = null).', default: '0' },
     ],
-    returns: ['tasks', 'count', 'summary'],
+    returns: ['tasks', 'count', 'open_count', 'carried_over_count', 'summary'],
   },
   {
     path: `${BASE_PATH}/reflections`,
@@ -138,14 +147,6 @@ export const ENDPOINTS: EndpointSpec[] = [
       { name: 'text', type: 'boolean', description: 'Volltext der Einträge mitliefern.', default: '1' },
     ],
     returns: ['entries', 'daily_journal', 'counts', 'has_more', 'summary'],
-  },
-  {
-    path: `${BASE_PATH}/passage`,
-    domain: 'passage',
-    title: 'Tagespassage',
-    description: 'Die Buchpassage des Tages (deutsch + englisch) samt Lesestatus. Die Auswahl ist deterministisch: dasselbe Datum liefert immer dieselbe Passage.',
-    params: [DATE_PARAM],
-    returns: ['book', 'chapter', 'text_de', 'text_en', 'read_minutes', 'read', 'favorite', 'summary'],
   },
   {
     path: `${BASE_PATH}/xp`,
@@ -167,7 +168,6 @@ export const DOMAINS = [
   { domain: 'goals', title: 'Ziele', path: `${BASE_PATH}/goals`, sources: ['Dashboard-Datenbank'] },
   { domain: 'todo', title: 'Planer / To-dos', path: `${BASE_PATH}/todo`, sources: ['Supabase'] },
   { domain: 'reflections', title: 'Reflexionen', path: `${BASE_PATH}/reflections`, sources: ['Notion', 'Dashboard-Datenbank'] },
-  { domain: 'passage', title: 'Tagespassage', path: `${BASE_PATH}/passage`, sources: ['Statischer Korpus', 'Dashboard-Datenbank'] },
   { domain: 'xp', title: 'XP & Level', path: `${BASE_PATH}/xp`, sources: ['Dashboard-Datenbank'] },
 ];
 
@@ -176,7 +176,7 @@ export const NOT_AVAILABLE = [
   { domain: 'crm', reason: 'Dieses Dashboard führt kein CRM. Kunden- und Kontaktdaten liegen ausschließlich im Firmen-Dashboard.' },
   { domain: 'timetracking', reason: 'Es gibt keine Zeiterfassung in diesem Dashboard.' },
   { domain: 'projects', reason: 'Projekte werden hier nicht geführt — es gibt nur Ziele (siehe /goals).' },
-  { domain: 'calendar', reason: 'Kein externer Kalender angebunden. Geplante To-dos stehen unter /todo.' },
+  { domain: 'calendar', reason: 'Kein eigener Kalender-Endpunkt. Die Termine eines Tages aus den verbundenen Kalendern stehen im Tagesbriefing unter tasks.schedule, sie sind nur lesbar.' },
   { domain: 'travel', reason: 'Die Reisen-Erweiterung des Dashboards ist stillgelegt — es gibt keine Reisedaten mehr abzurufen.' },
   { domain: 'raw_credentials', reason: 'OAuth-Tokens, Zugangsdaten und interne IDs werden grundsätzlich nicht ausgeliefert.' },
 ];
@@ -195,7 +195,7 @@ export type WriteEndpointSpec = {
 export const WRITE_ENDPOINTS: WriteEndpointSpec[] = [
   {
     path: `${BASE_PATH}/todo`, method: 'POST', domain: 'todo', title: 'To-do anlegen',
-    description: 'Legt eine Aufgabe an. Fehlende optionale Felder bekommen dieselben Standardwerte wie im Planer; Emoji und Cover-Thema werden aus dem Titel gewählt. Eine mitgesendete UUID macht Wiederholungen erkennbar.',
+    description: 'Legt eine Aufgabe an. Fehlende optionale Felder bekommen dieselben Standardwerte wie im Planer; Emoji und Cover-Thema werden aus dem Titel gewählt. Derselbe Aufruf noch einmal (gleiche id und Titel, oder gleicher Titel, Tag und Zeit innerhalb von zehn Minuten) legt nichts doppelt an und liefert created=false.',
     body: [
       { name: 'title', type: 'string 1–300', required: true, description: 'Aufgabentitel.' },
       { name: 'id', type: 'UUID', required: false, description: 'Optionaler stabiler Schlüssel für idempotente Wiederholungen.' },
@@ -213,15 +213,17 @@ export const WRITE_ENDPOINTS: WriteEndpointSpec[] = [
       { name: 'order', type: 'number', required: false, description: 'Sortierung innerhalb der Liste oder des Tagesabschnitts.' },
       { name: 'emoji', type: 'string', required: false, description: 'Symbol; wird sonst automatisch aus dem Titel gewählt und folgt bei Umbenennung dem neuen Titel, solange es nicht von Hand gesetzt wurde.' },
       { name: 'theme', type: 'work | finance | creative | health | home | learning | general', required: false, description: 'Illustrations-Thema; wird sonst aus dem Titel abgeleitet.' },
+      { name: 'allow_duplicate', type: 'boolean', required: false, description: 'Eine gleiche Aufgabe trotzdem ein zweites Mal anlegen.' },
     ], returns: ['created', 'task'],
   },
   {
     path: `${BASE_PATH}/todo`, method: 'PATCH', domain: 'todo', title: 'To-do ändern',
-    description: 'Ändert die angegebenen Felder einer Aufgabe. Setze done explizit; für einen einzelnen Termin einer wiederkehrenden Aufgabe verwende completedDates. Für Verschieben und Sortieren setze date, slot, priority oder order.',
+    description: 'Ändert die angegebenen Felder einer Aufgabe. Setze done explizit; bei einer wiederkehrenden Aufgabe gilt es für den Termin in occurrence, sonst für heute. Für Verschieben und Sortieren setze date, slot, priority oder order.',
     body: [
       { name: 'id', type: 'UUID', required: true, description: 'Schlüssel aus GET /todo.' },
       { name: 'title / priority / date / slot / time / reminder / duration / repeat / notes / subtasks / done / completedDates / order / emoji / theme', type: 'passender Feldtyp wie POST bzw. boolean oder YYYY-MM-DD[]', required: false, description: 'Nur die zu ändernden Felder übergeben.' },
-    ], returns: ['changed', 'task'],
+      { name: 'occurrence', type: 'YYYY-MM-DD', required: false, description: 'Nur zusammen mit done bei wiederkehrenden Aufgaben: der gemeinte Termin.' },
+    ], returns: ['changed', 'changed_fields', 'task'],
   },
   {
     path: `${BASE_PATH}/todo`, method: 'DELETE', domain: 'todo', title: 'To-do weich löschen',
@@ -238,7 +240,7 @@ export const WRITE_ENDPOINTS: WriteEndpointSpec[] = [
     method: 'POST',
     domain: 'habits',
     title: 'Tages-Gewohnheit setzen',
-    description: 'Hakt eine Tages-Gewohnheit für einen Tag ab oder wieder aus. Vergibt dabei automatisch die serienabhängige XP, den Perfect-Day-Bonus bzw. die entsprechenden Strafpunkte — genau wie das Dashboard.',
+    description: 'Hakt eine Tages-Gewohnheit für einen Tag ab oder wieder aus. Vergibt dabei die serienabhängige XP und den Bonus für einen perfekten Tag. Zurücknehmen bucht genau diese XP zurück.',
     body: [
       { name: 'habit', type: `string (${DAILY_HABIT_KEYS.join(' | ')})`, required: true, description: 'Schlüssel der Gewohnheit.' },
       { name: 'done', type: 'boolean', required: true, description: 'Zielzustand, kein Umschalten — ein wiederholter Aufruf ändert nichts.' },
@@ -251,7 +253,7 @@ export const WRITE_ENDPOINTS: WriteEndpointSpec[] = [
     method: 'POST',
     domain: 'habits',
     title: 'Wochen-Gewohnheit setzen',
-    description: 'Setzt den Wochenwert für die ISO-Woche des Datums. Zähler (gym, sauna) brauchen "value", die Checkboxen (reflexion, lesen) brauchen "done". XP wird beim Erreichen bzw. Unterschreiten des Wochenziels vergeben.',
+    description: 'Setzt den Wochenwert für die ISO-Woche des Datums. Zähler (gym, sauna) brauchen "value", die Checkboxen (reflexion, lesen) brauchen "done". XP gibt es beim Erreichen des Wochenziels, sie wird zurückgebucht, wenn der Wert wieder darunter liegt.',
     body: [
       { name: 'habit', type: `string (${WEEKLY_HABIT_KEYS.join(' | ')})`, required: true, description: 'Schlüssel der Wochen-Gewohnheit.' },
       { name: 'value', type: 'integer 0–50', required: false, description: 'Neuer Zählerstand — erforderlich für gym und sauna.' },
@@ -282,11 +284,12 @@ export const WRITE_ENDPOINTS: WriteEndpointSpec[] = [
     method: 'POST',
     domain: 'goals',
     title: 'Ziel anlegen',
-    description: 'Legt ein neues Ziel mit Status "offen" an.',
+    description: 'Legt ein neues Ziel mit Status "offen" an. Dasselbe offene Ziel im selben Zeitraum wird nicht doppelt angelegt (created=false).',
     body: [
       { name: 'title', type: 'string', required: true, description: 'Titel des Ziels.' },
       { name: 'period', type: GOAL_PERIODS.join(' | '), required: false, description: 'Standard: month.' },
-      { name: 'month', type: 'YYYY-MM', required: false, description: 'Standard: aktueller Monat.' },
+      { name: 'month', type: 'YYYY-MM', required: false, description: 'Nur bei Monatszielen. Standard: aktueller Monat.' },
+      { name: 'week_of', type: 'YYYY-MM-DD', required: false, description: 'Nur bei Wochenzielen: irgendein Tag der Woche. Standard: diese Woche.' },
       { name: 'category', type: GOAL_CATEGORIES.join(' | '), required: false, description: 'Kategorie des Ziels.' },
       { name: 'pinned', type: 'boolean', required: false, description: 'Auf der Startseite anpinnen.' },
     ],
@@ -297,7 +300,7 @@ export const WRITE_ENDPOINTS: WriteEndpointSpec[] = [
     method: 'PATCH',
     domain: 'goals',
     title: 'Ziel ändern',
-    description: 'Ändert Status, Titel, Kategorie oder Pin eines Ziels. Beim Wechsel auf "erledigt" gibt es XP, bei "abgebrochen" einen deutlichen Abzug. Die id stammt aus GET /goals.',
+    description: 'Ändert Status, Titel, Kategorie oder Pin eines Ziels. Beim Wechsel auf "erledigt" gibt es XP, zurück auf "offen" nimmt sie wieder weg. "abgebrochen" kostet nichts. Die id stammt aus GET /goals.',
     body: [
       { name: 'id', type: 'string', required: true, description: 'id des Ziels, wie von GET /goals geliefert.' },
       { name: 'status', type: GOAL_STATUSES.join(' | '), required: false, description: 'Neuer Status.' },
@@ -312,7 +315,7 @@ export const WRITE_ENDPOINTS: WriteEndpointSpec[] = [
 /** Write operations that exist in the dashboard but are deliberately not offered. */
 export const WRITES_NOT_AVAILABLE = [
   { operation: 'endgültig löschen', reason: 'Kein Agent-Endpunkt löscht Daten endgültig. To-dos können nur weich gelöscht und wiederhergestellt werden.' },
-  { operation: 'finanzen', reason: 'Krypto-, Edelmetall- und Cash-Positionen, Sparplan, Sparziele und Einkommen bleiben schreibgeschützt — Geldbeträge ändert nur der Mensch.' },
+  { operation: 'finanzen', reason: 'Käufe, Verkäufe und Dividenden lassen sich buchen (auch Münzen und Barren). Löschen, Ändern, Cash-Konten, Sparplan, Sparziele und Einkommen bleiben schreibgeschützt.' },
   { operation: 'urlaubsmodus', reason: 'Urlaubstage verändern rückwirkend Serien und Erfüllungsquoten über einen ganzen Zeitraum. Bewusst dem Dashboard vorbehalten.' },
   { operation: 'reflexionen', reason: 'Reflexions-Einträge liegen in Notion. Lesen ja, schreiben nein — eine externe Datenbank ist kein Ort für automatische Schreibzugriffe.' },
   { operation: 'abonnements', reason: 'Notion ist die Quelle der Wahrheit; auch das Dashboard selbst schreibt dort nicht hinein.' },
@@ -329,9 +332,9 @@ export function buildIndex() {
       date_format: 'YYYY-MM-DD (Kalendertag in Europe/Vienna)',
       timestamp_format: 'ISO 8601 mit Offset, z. B. 2026-08-27T07:15:00+02:00',
       max_range_days: MAX_RANGE_DAYS,
-      envelope_success: '{ "ok": true, "generated_at": "...", "source": "private-dashboard", "data": { ... }, "warnings": [ { "source": "...", "message": "..." } ] }',
+      envelope_success: '{ "ok": true, "generated_at": "...", "source": "private-dashboard", "data": { ... }, "warnings": [ { "source": "...", "kind": "unavailable | note", "message": "..." } ] }',
       envelope_error: '{ "ok": false, "generated_at": "...", "source": "private-dashboard", "error": { "code": "...", "message": "..." } }',
-      partial_failure: 'Fällt eine einzelne Unterquelle aus, liefert der Endpunkt trotzdem 200 mit den übrigen Daten; die fehlende Quelle steht in "warnings".',
+      partial_failure: 'Fällt eine einzelne Unterquelle aus, liefert der Endpunkt trotzdem 200 mit den übrigen Daten; die fehlende Quelle steht in "warnings" mit kind "unavailable". Blöcke und "sources" tragen einen Status: ok, empty (nichts eingetragen), stale (zu alt), unavailable (nicht lesbar).',
       numbers: 'Zahlen sind Zahlen, nie Strings. Felder auf "_pct" sind Prozentwerte (12.3 bedeutet 12,3 %). Felder auf "_eur" sind Beträge in der Währung des Feldes "currency".',
       currency: CURRENCY,
       empty_fields: 'Felder ohne Wert werden weggelassen statt als null geliefert. "false" und 0 sind echte Werte und bleiben erhalten.',
@@ -356,7 +359,9 @@ export function buildIndex() {
       { code: 'future_date', status: 400, meaning: 'Für zukünftige Tage kann nichts eingetragen werden.' },
       { code: 'goal_not_found', status: 404, meaning: 'Kein Ziel mit dieser id.' },
       { code: 'todo_not_found', status: 404, meaning: 'Kein To-do mit dieser id.' },
-      { code: 'todo_exists', status: 409, meaning: 'Eine To-do-id existiert bereits.' },
+      { code: 'todo_exists', status: 409, meaning: 'Die To-do-id gehört schon zu einer anderen Aufgabe.' },
+      { code: 'not_scheduled', status: 400, meaning: 'Die wiederkehrende Aufgabe steht an diesem Tag nicht an.' },
+      { code: 'conflict', status: 409, meaning: 'Gleichzeitige Änderung an derselben Aufgabe. Noch einmal versuchen.' },
       { code: 'invalid_id', status: 400, meaning: 'Eine To-do-id ist keine UUID.' },
       { code: 'nothing_to_update', status: 400, meaning: 'Es wurde kein zu änderndes Feld übergeben.' },
       { code: 'internal_error', status: 500, meaning: 'Unerwarteter Fehler.' },
@@ -368,7 +373,7 @@ export function buildIndex() {
       note: writesEnabled()
         ? 'Schreibzugriff ist aktiv. Jeder Schreibvorgang liefert den resultierenden Zustand; Habit- und Zieländerungen liefern auch die vergebene XP zurück.'
         : 'Schreibzugriff ist auf diesem Deployment deaktiviert (AGENT_API_WRITE_ENABLED). Alle Schreib-Endpunkte antworten mit 403.',
-      idempotency: 'Zustände werden explizit gesetzt, nicht umgeschaltet. Für wiederholbare To-do-Erstellung eine eigene UUID mitgeben; ein Duplikat antwortet 409. Habit-XP hat feste Idempotenz-Schlüssel.',
+      idempotency: 'Zustände werden explizit gesetzt, nicht umgeschaltet. To-dos werden bei einem wiederholten Aufruf nicht doppelt angelegt (created=false). Eine id, die schon zu einer anderen Aufgabe gehört, antwortet 409. XP wird je Erfolg nur einmal gebucht.',
       xp: 'Habit- und Ziel-Schreibvorgänge vergeben XP nach den Dashboard-Regeln. To-do-Schreibvorgänge vergeben keine XP.',
     },
     write_endpoints: WRITE_ENDPOINTS,

@@ -4,6 +4,8 @@ import { motion, useReducedMotion } from 'motion/react';
 import type { CSSProperties, DragEvent, TouchEvent } from 'react';
 import { IconBell, IconCalendar, IconPriority, IconRepeat } from '@/components/icons';
 import type { CalendarEvent, Task } from '@/lib/todo/types';
+import { isCarried, openSince } from '@/lib/todo/agenda';
+import { appToday } from '@/lib/date';
 import { durationLabel, priorityLabels, priorityTint, themeTint } from './shared';
 import styles from './planner.module.css';
 
@@ -56,7 +58,8 @@ export function TaskRow({ task, done, size = 'lg', showMeta = true, showPriority
           <span className={styles.rowTitle}>{task.title}</span>
           {showMeta && <span className={styles.rowMeta}>
             {flagged && <span className={styles.prioBadge}><IconPriority level={task.priority} size={9} />{priorityLabels[task.priority]}</span>}
-            {meta}
+            <span>{meta}</span>
+            {!done && isCarried(task, task.date ?? '') && <span className={styles.carried}>{openSince(task.rolledFrom!, appToday())}</span>}
             {task.repeat !== 'none' && <IconRepeat size={12} aria-label="wiederkehrend" />}
             {task.reminder !== null && task.date && <IconBell size={12} aria-label="mit Erinnerung" />}
           </span>}

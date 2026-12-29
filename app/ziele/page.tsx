@@ -1,7 +1,6 @@
 import { redirect } from 'next/navigation';
 
-// The dedicated Ziele tab was removed in the redesign — goals now live inside the
-// Reflexion tab as a third switch. Redirect old links straight to that view.
+// Ziele are no longer part of the interface; old links land on Reflexion.
 export default function ZieleRedirect() {
-  redirect('/reflexion?tab=goals');
+  redirect('/reflexion');
 }

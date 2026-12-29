@@ -30,14 +30,6 @@
 // written; if you edit one, edit both.
 
 const DDL: Record<string, string> = {
-  passage_log: `
-    create schema if not exists private;
-    create table if not exists private.passage_log (
-      doc_id text primary key,
-      data   jsonb not null default '{}'::jsonb
-    );
-    notify pgrst, 'reload schema';
-  `,
   subscription_pushes: `
     create schema if not exists private;
     create table if not exists private.subscription_pushes (

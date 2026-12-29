@@ -85,7 +85,7 @@ const optional = [
   ['WHOOP', ['WHOOP_CLIENT_ID', 'WHOOP_CLIENT_SECRET', 'WHOOP_REDIRECT_URI']],
   ['Notion-Reflexionen', ['NOTION_TOKEN', 'NOTION_REFLECT_DB_ID']],
   ['Notion-Abonnements', ['NOTION_TOKEN', 'NOTION_ABO_DB_ID']],
-  ['KI-Einblicke im Finanz-Tab', ['GEMINI_API_KEY']],
+  ['KI-Erkennung von Abrechnungen', ['OPENAI_API_KEY']],
   ['Push-Nachrichten', ['NEXT_PUBLIC_VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT']],
 ];
 for (const [name, keys] of optional) {

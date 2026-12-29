@@ -58,7 +58,7 @@ export async function buildReflections(
     summary: sentences(
       entries.length
         ? `${entries.length} Reflexions-Einträge im Zeitraum, zuletzt "${entries[0].title}" vom ${entries[0].date}.`
-        : 'Keine Reflexions-Einträge im Zeitraum.',
+        : warn.failed('reflections.notion') ? 'Die Reflexionen konnten nicht aus Notion gelesen werden.' : 'Keine Reflexions-Einträge im Zeitraum.',
       latestDaily
         ? `Letztes Tages-Journal vom ${latestDaily.date}${latestDaily.intention ? `, Intention: „${truncate(latestDaily.intention, 120)}"` : ''}.`
         : 'Kein Tages-Journal im Zeitraum.',

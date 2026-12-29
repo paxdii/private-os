@@ -1,6 +1,8 @@
 import type { FinanceActivity, ValuePoint } from './types';
 
 export type FinancePeriod = '1W' | '1M' | '3M' | '6M' | '1Y' | '3Y' | 'YTD' | 'ALL';
+// Position charts can also start at the first purchase of the current holding.
+export type ChartPeriod = FinancePeriod | 'SINCE';
 export const FINANCE_PERIODS: { key: FinancePeriod; label: string }[] = [
   { key: '1W', label: '1W' },
   { key: '1M', label: '1M' },

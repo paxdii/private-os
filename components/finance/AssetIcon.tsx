@@ -5,6 +5,8 @@ import type { Position } from '@/lib/finance/types';
 // Known issuer sites for positions no logo service covers by ticker.
 const DOMAINS: Record<string, string> = {};
 
+const ISIN = /^[A-Z]{2}[A-Z0-9]{9}\d$/;
+
 // Candidate logos in order of quality; the component walks the list on error
 // and ends at the initials.
 function logoCandidates(position: Position): string[] {
@@ -19,27 +21,54 @@ function logoCandidates(position: Position): string[] {
     if (domain) out.push(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`);
     out.push(`https://assets.coincap.io/assets/icons/${s}@2x.png`);
   }
-  if ((position.cls === 'stocks' || position.cls === 'etf') && symbol && !/^[A-Z]{2}[A-Z0-9]{9}\d/.test(symbol)) {
+  if ((position.cls === 'stocks' || position.cls === 'etf') && symbol && !ISIN.test(symbol)) {
     out.push(`https://financialmodelingprep.com/image-stock/${encodeURIComponent(symbol)}.png`);
   }
+  // No ticker stored: the server finds it by ISIN.
+  if (position.cls === 'stocks' && ISIN.test(position.identifier || '')) out.push(`/api/finance/logo?isin=${position.identifier}`);
   return out;
+}
+
+// Some logos are white on transparent and vanish on the light tile.
+function isPale(image: HTMLImageElement): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 24;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) return false;
+    context.drawImage(image, 0, 0, 24, 24);
+    const { data } = context.getImageData(0, 0, 24, 24);
+    let visible = 0;
+    let pale = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 100) continue;
+      visible++;
+      if (Math.min(data[i], data[i + 1], data[i + 2]) > 215) pale++;
+    }
+    return visible > 0 && pale / visible > 0.9;
+  } catch { return false; } // image from a host that does not allow reading pixels
 }
 
 export function AssetIcon({ position, size = 40 }: { position: Position; size?: number }) {
   const [attempt, setAttempt] = useState(0);
+  const [pale, setPale] = useState(false);
   const style = { width: size, height: size };
 
   if (position.cls === 'metals') return <MetalCoin position={position} size={size} />;
   if (position.cls === 'cash') return <span className="finance-asset-icon" style={style} aria-hidden><span>€</span></span>;
 
   if (position.cls === 'crypto' && (position.symbol || '').toUpperCase() === 'SOL') return <SolanaMark size={size} />;
+  if (position.cls === 'etf' && /S&P\s*500/i.test(position.name)) return <SP500Mark size={size} />;
   const src = logoCandidates(position)[attempt];
+  // Only these hosts send the header that lets the page read the pixels.
+  const readable = !!src && /financialmodelingprep\.com|^\/api\//.test(src);
   const initials = (position.symbol || position.name).replace(/[^a-zA-Z0-9]/g, '').slice(0, 2).toUpperCase();
   return (
-    <span className={`finance-asset-icon${src ? ' finance-asset-icon--logo' : ''}`} style={style} aria-hidden>
+    <span className={`finance-asset-icon${src ? ' finance-asset-icon--logo' : ''}${pale ? ' is-pale' : ''}`} style={style} aria-hidden>
       {src ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img key={src} src={src} width={size} height={size} alt="" loading="lazy" onError={() => setAttempt((n) => n + 1)} />
+        <img key={src} src={src} width={size} height={size} alt="" loading="lazy" crossOrigin={readable ? 'anonymous' : undefined}
+          onLoad={(event) => setPale(readable && isPale(event.currentTarget))} onError={() => setAttempt((n) => n + 1)} />
       ) : <span>{initials || '•'}</span>}
     </span>
   );
@@ -48,7 +77,7 @@ export function AssetIcon({ position, size = 40 }: { position: Position; size?: 
 // Coins get a drawn icon instead of a logo: gold in amber, platinum in slate.
 function MetalCoin({ position, size }: { position: Position; size: number }) {
   const key = `${position.name} ${position.symbol || ''} ${position.identifier || ''}`.toLowerCase();
-  const tone = /platin|platinum|silber|silver/.test(key) ? 'slate' : 'amber';
+  const tone = /platin|platinum|silber|silver|palladium/.test(key) ? 'slate' : 'amber';
   const [light, dark] = tone === 'amber' ? ['#f3c874', '#b87d22'] : ['#d5dde8', '#7d93b0'];
   const id = `coin-${tone}`;
   return (
@@ -63,8 +92,20 @@ function MetalCoin({ position, size }: { position: Position; size: number }) {
         <circle cx="16" cy="16" r="14" fill={`url(#${id})`} />
         <circle cx="16" cy="16" r="10.5" fill="none" stroke="rgba(0,0,0,.22)" strokeWidth="1.2" />
         <text x="16" y="20.2" textAnchor="middle" fontSize="11" fontWeight="700" fill="rgba(0,0,0,.45)" fontFamily="system-ui, sans-serif">
-          {tone === 'amber' ? 'Au' : 'Pt'}
+          {/silber|silver/.test(key) ? 'Ag' : /palladium/.test(key) ? 'Pd' : tone === 'slate' ? 'Pt' : 'Au'}
         </text>
+      </svg>
+    </span>
+  );
+}
+
+// Index funds have no logo of their own; the index name is what one looks for.
+function SP500Mark({ size }: { size: number }) {
+  return (
+    <span className="finance-asset-icon" style={{ width: size, height: size, background: '#c8102e' }} aria-hidden>
+      <svg viewBox="0 0 32 32" width="100%" height="100%" fill="#fff" textAnchor="middle" fontFamily="Inter, system-ui, sans-serif" fontWeight="750">
+        <text x="16" y="15" fontSize="10.5">S&amp;P</text>
+        <text x="16" y="25.5" fontSize="10.5">500</text>
       </svg>
     </span>
   );

@@ -5,7 +5,7 @@
 // streak or a weekly ratio.
 import {
   DAILY_HABITS, WEEKLY_HABITS, CATEGORY_META, MOOD_FACES,
-  computeStreak, computeBestStreak, dailyHabitsOn, isBestDay, isVacationDay,
+  computeStreak, computeBestStreak, countedDays, dailyHabitsOn, habitTotals, isBestDay, isVacationDay,
   isoWeekKey, weeklyWeeks, weeklySummary, weeklyCounterField,
   type HabitDef, type WeeklyDayData,
 } from '@/lib/habits';
@@ -28,7 +28,6 @@ export async function buildHabits(range: DateRange, warn: Warnings) {
 
   const byDate = new Map(rows.map((r) => [r.date, r]));
   const dayList = isoDateRange(range.from, range.to);
-  const inRange = dayList.map((d) => byDate.get(d)).filter((d): d is HabitDay => !!d);
   const today = appToday();
   const anchor = byDate.get(range.date) ?? null;
 
@@ -68,10 +67,10 @@ export async function buildHabits(range: DateRange, warn: Warnings) {
   });
 
   // ── Period totals + previous-period comparison ─────────────
-  const totals = periodTotals(dayList, byDate, today);
+  const totals = periodTotals(dayList, byDate, today, rows[0]?.date);
   const prev = previousPeriod(range);
   const prevDays = isoDateRange(prev.from, prev.to);
-  const prevTotals = periodTotals(prevDays, byDate, today);
+  const prevTotals = periodTotals(prevDays, byDate, today, rows[0]?.date);
 
   const strongest = [...daily].sort((a, b) => (b.streak_days ?? 0) - (a.streak_days ?? 0))[0];
   const weakest = [...daily]
@@ -102,9 +101,11 @@ export async function buildHabits(range: DateRange, warn: Warnings) {
       strongest?.streak_days
         ? `Längste aktive Serie: ${strongest.label} mit ${plural(strongest.streak_days!, 'Tag', 'Tagen')}.`
         : '',
-      `In den letzten ${range.days} Tagen ${plural(totals.perfect_days, 'perfekter Tag', 'perfekte Tage')} (${de(totals.perfect_day_pct ?? 0)} %), Erfüllungsquote ${de(totals.completion_pct ?? 0)} %.`,
+      totals.completion_pct != null
+        ? `Von ${range.from} bis ${range.to}: Erfüllungsquote ${de(totals.completion_pct)} % an ${plural(totals.counted_days, 'abgeschlossenen Tag', 'abgeschlossenen Tagen')}, ${plural(totals.perfect_days, 'perfekter Tag', 'perfekte Tage')}.`
+        : '',
       weakest && weakest.completion_pct != null && weakest.completion_pct < 60
-        ? `Schwächste Gewohnheit: ${weakest.label} mit ${de(weakest.completion_pct)} %.`
+        ? `Am seltensten erledigt: ${weakest.label} mit ${de(weakest.completion_pct)} %.`
         : '',
     ),
   });
@@ -124,10 +125,7 @@ function dailyHabitStats(
   allRows: HabitDay[],
   today: string,
 ) {
-  // A day only counts once the habit existed, isn't a vacation day, and has happened.
-  const counted = dayList.filter(
-    (d) => (!h.since || d >= h.since) && d <= today && !isVacationDay(byDate.get(d)),
-  );
+  const counted = countedDays(h, dayList, byDate, today, allRows[0]?.date);
   const doneDays = counted.filter((d) => !!byDate.get(d)?.habits?.[h.key]);
 
   return compact({
@@ -186,31 +184,20 @@ function weeklyHabitStats(
   });
 }
 
-function periodTotals(dayList: string[], byDate: Map<string, HabitDay>, today: string) {
+function periodTotals(dayList: string[], byDate: Map<string, HabitDay>, today: string, firstDay?: string) {
   const past = dayList.filter((d) => d <= today);
   const tracked = past.filter((d) => byDate.has(d));
   const vacation = past.filter((d) => isVacationDay(byDate.get(d)));
-  const counted = past.filter((d) => !isVacationDay(byDate.get(d)));
-  const perfect = counted.filter((d) => {
-    const row = byDate.get(d);
-    return !!row && isBestDay(row.habits, d);
-  });
-
-  // Erfüllungsquote = erledigte Habit-Slots / mögliche Habit-Slots, Urlaub ausgenommen.
-  let possible = 0;
-  let done = 0;
-  for (const d of counted) {
-    const active = dailyHabitsOn(d);
-    possible += active.length;
-    done += active.filter((h) => !!byDate.get(d)?.habits?.[h.key]).length;
-  }
+  const counted = past.filter((d) => !isVacationDay(byDate.get(d)) && d >= (firstDay ?? ''));
+  const { done, possible, perfect, days } = habitTotals(dayList, byDate, today, firstDay);
 
   return compact({
     days: past.length,
     tracked_days: tracked.length,
     vacation_days: vacation.length,
-    perfect_days: perfect.length,
-    perfect_day_pct: ratioPct(perfect.length, counted.length),
+    counted_days: days,
+    perfect_days: perfect,
+    perfect_day_pct: ratioPct(perfect, counted.length),
     completed_slots: done,
     possible_slots: possible,
     completion_pct: ratioPct(done, possible),

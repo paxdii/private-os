@@ -15,8 +15,10 @@ import * as z from 'zod';
 import { APP_TIMEZONE } from '@/lib/date';
 import { markInternalAgentRequest } from '@/lib/agent/auth';
 import { DAILY_HABIT_KEYS, WEEKLY_HABIT_KEYS } from '@/lib/agent/write/habits';
+import { METAL_KEYS } from '@/lib/finance/metals';
 import { GOAL_CATEGORIES, GOAL_PERIODS, GOAL_STATUSES } from '@/lib/agent/write/goals';
 import * as briefRoute from '@/app/api/agent/v1/daily-brief/route';
+import * as weekRoute from '@/app/api/agent/v1/weekly-review/route';
 import * as healthRoute from '@/app/api/agent/v1/health/route';
 import * as habitsRoute from '@/app/api/agent/v1/habits/route';
 import * as habitToggleRoute from '@/app/api/agent/v1/habits/toggle/route';
@@ -30,7 +32,6 @@ import * as goalsRoute from '@/app/api/agent/v1/goals/route';
 import * as todoRoute from '@/app/api/agent/v1/todo/route';
 import * as todoRestoreRoute from '@/app/api/agent/v1/todo/restore/route';
 import * as reflectionsRoute from '@/app/api/agent/v1/reflections/route';
-import * as passageRoute from '@/app/api/agent/v1/passage/route';
 import * as xpRoute from '@/app/api/agent/v1/xp/route';
 
 export type McpPrincipal = {
@@ -39,17 +40,19 @@ export type McpPrincipal = {
   canWrite: boolean;
 };
 
-const INSTRUCTIONS = `Privates Dashboard: Gesundheit (WHOOP, Apple Health, Blutbild), Gewohnheiten, Tages-Journal und Reflexionen, Ziele, Planer/To-dos, Finanzen, Abonnements, Tagespassage, XP.
+const INSTRUCTIONS = `Privates Dashboard: Gesundheit (WHOOP, Apple Health, Blutbild), Gewohnheiten, Tages-Journal und Reflexionen, Ziele, Planer/To-dos, Finanzen, Abonnements, XP.
 
 Konventionen:
-- Kalendertage YYYY-MM-DD in ${APP_TIMEZONE}. "Heute" ist der Kalendertag in dieser Zeitzone.
-- Jede Antwort hat \`warnings\`. Lies sie VOR den Zahlen: fällt eine Quelle aus (WHOOP, Notion, Kursquelle …), fehlen deren Daten — "leer" heißt dann NICHT "nichts da".
-- Für einen Tagesüberblick genügt get_daily_brief.
+- Kalendertage YYYY-MM-DD in ${APP_TIMEZONE}. Der Tag wechselt um 01:00 Uhr, bis dahin zählt noch der Vortag.
+- Jede Antwort hat \`warnings\`. Lies sie VOR den Zahlen. kind "unavailable": die Quelle war nicht erreichbar, ihre Daten fehlen, "leer" heißt dann NICHT "nichts da". kind "note": Daten vorhanden, mit Einschränkung.
+- \`sources\` bzw. \`status\` sagt je Quelle: ok, empty (wirklich nichts eingetragen), stale (zu alt) oder unavailable (nicht lesbar). 0 ist immer eine echte Null.
+- Für einen Tagesüberblick genügt get_daily_brief, für den Wochenrückblick get_weekly_review.
+- Zusammenhänge (patterns) sind Beobachtungen, keine Ursachen, und nichts davon ist eine medizinische Diagnose.
 - Zustände werden gesetzt, nicht umgeschaltet: habit_set_daily mit done=true zweimal ändert nichts.
 - Für zukünftige Tage lassen sich keine Gewohnheiten oder Journal-Einträge schreiben.
-- Gewohnheiten und Ziele vergeben XP nach den Dashboard-Regeln (auch Abzüge, z. B. beim Abbrechen eines Ziels).
+- Gewohnheiten und Ziele vergeben XP. Wird etwas zurückgenommen, wird genau diese XP zurückgebucht. Abzüge für Verpasstes gibt es nicht.
 - Reflexionen (Notion) und Abonnements sind nur lesbar. To-dos werden nur weich gelöscht und lassen sich wiederherstellen.
-- Finanzen: Käufe, Verkäufe und Dividenden mit finance_add_trade buchen. Vorher finance_search_assets aufrufen und asset_id (im Depot) oder symbol (neu) übernehmen. Buchungen lassen sich hier nicht löschen; vor dem Buchen Werte mit dem Nutzer abgleichen.`;
+- Finanzen: Käufe, Verkäufe und Dividenden mit finance_add_trade buchen. Vorher finance_search_assets aufrufen und asset_id (im Depot) oder symbol (neu) übernehmen. Münzen und Barren gehen genauso: eine neue Münze mit metal, name und fine_grams buchen, jede Münzgröße ist eine eigene Position. Buchungen lassen sich hier nicht löschen; vor dem Buchen Werte mit dem Nutzer abgleichen.`;
 
 // ── Calling the agent routes ─────────────────────────────────────────────
 
@@ -120,7 +123,7 @@ const todoFields = {
   repeat: REPEAT.optional().describe('Wiederholung. Standard: none.'),
   notes: z.string().optional().describe('Freie Notizen.'),
   subtasks: SUBTASKS.optional().describe('Teilschritte.'),
-  done: z.boolean().optional().describe('Erledigt (nur nicht wiederkehrende Aufgaben).'),
+  done: z.boolean().optional().describe('Erledigt ja/nein. Bei wiederkehrenden Aufgaben gilt es für den Termin in occurrence, ohne occurrence für heute.'),
   completedDates: z.array(z.string()).optional().describe('Erledigte Termine einer wiederkehrenden Aufgabe, YYYY-MM-DD.'),
   order: z.number().optional().describe('Sortierung innerhalb der Liste bzw. des Tagesabschnitts.'),
   emoji: z.string().optional().describe('Symbol; sonst automatisch aus dem Titel.'),
@@ -136,7 +139,7 @@ const SETS = { ...WRITES, idempotentHint: true } as const;
 
 export function createDashboardMcpServer(principal: McpPrincipal): McpServer {
   const server = new McpServer(
-    { name: 'private-dashboard', title: 'Privates Dashboard', version: '1.0.0' },
+    { name: 'private-dashboard', title: 'Privates Dashboard', version: '1.1.0' },
     { instructions: INSTRUCTIONS },
   );
 
@@ -144,13 +147,20 @@ export function createDashboardMcpServer(principal: McpPrincipal): McpServer {
 
   server.registerTool('get_daily_brief', {
     title: 'Morgen-Briefing',
-    description: 'Alles für den Tagesstart in einer Antwort: Gesundheit, Gewohnheiten, Ziele, Finanzen (kompakt), anstehende Abbuchungen, Tagespassage, XP und das letzte Tages-Journal.',
+    description: 'Alles für den Tagesstart in einer Antwort: Aufgaben und Termine des Tages (mit Uhrzeit, Priorität und seit wann etwas offen ist), Gesundheit, Gewohnheiten, Ziele, Finanzen (kompakt), anstehende Abbuchungen, XP und das letzte Tages-Journal. sources nennt je Bereich, ob Daten da sind, fehlen oder nicht lesbar waren.',
     inputSchema: {
       date: rangeShape.date,
       finance: z.boolean().optional().describe('Finanz-Block einschließen (langsam wegen Kursabfragen). Standard: true.'),
     },
     annotations: READ_ONLY,
   }, read(briefRoute.GET));
+
+  server.registerTool('get_weekly_review', {
+    title: 'Wochenrückblick',
+    description: 'Eine Kalenderwoche (Mo bis So) neben denselben Wochentagen der Vorwoche: Gewohnheiten, Wochenziele, Schlaf und Erholung, erledigte Aufgaben, Ziele, Journal, Abbuchungen der nächsten 7 Tage, dazu went_well und still_open. In der laufenden Woche zählt die Habit-Quote nur abgeschlossene Tage.',
+    inputSchema: { date: z.string().optional().describe('Irgendein Tag der gewünschten Woche, YYYY-MM-DD. Standard: laufende Woche. Für die letzte Woche einen Tag vor sieben Tagen angeben.') },
+    annotations: READ_ONLY,
+  }, read(weekRoute.GET));
 
   server.registerTool('get_health', {
     title: 'Gesundheit',
@@ -209,7 +219,7 @@ export function createDashboardMcpServer(principal: McpPrincipal): McpServer {
 
   server.registerTool('finance_search_assets', {
     title: 'Finanzen: Asset suchen',
-    description: 'Sucht Aktien, ETFs und Krypto nach Name, Ticker oder ISIN. Liefert Positionen aus dem Depot (asset_id, auch früher gehaltene) und neue Börsen-Treffer (symbol) für finance_add_trade.',
+    description: 'Sucht Aktien, ETFs und Krypto nach Name, Ticker oder ISIN, dazu Edelmetalle im Depot. Liefert Positionen aus dem Depot (asset_id, auch früher gehaltene) und neue Börsen-Treffer (symbol) für finance_add_trade.',
     inputSchema: { q: z.string().min(2).max(100).describe('Name, Ticker oder ISIN, z. B. "Microsoft", "NVDA", "Ethereum".') },
     annotations: { ...READ_ONLY, openWorldHint: true },
   }, read(financeAssetsRoute.GET));
@@ -223,13 +233,6 @@ export function createDashboardMcpServer(principal: McpPrincipal): McpServer {
     },
     annotations: READ_ONLY,
   }, read(subscriptionsRoute.GET));
-
-  server.registerTool('get_passage', {
-    title: 'Tagespassage',
-    description: 'Die Buchpassage des Tages (deutsch und englisch) samt Lesestatus.',
-    inputSchema: { date: rangeShape.date },
-    annotations: READ_ONLY,
-  }, read(passageRoute.GET));
 
   server.registerTool('get_xp', {
     title: 'XP und Level',
@@ -246,7 +249,7 @@ export function createDashboardMcpServer(principal: McpPrincipal): McpServer {
 
   server.registerTool('habit_set_daily', {
     title: 'Tages-Gewohnheit setzen',
-    description: 'Hakt eine Tages-Gewohnheit für einen Tag ab oder aus. Vergibt die serienabhängige XP bzw. den Abzug wie im Dashboard.',
+    description: 'Setzt eine Tages-Gewohnheit für einen Tag auf erledigt oder offen. Erledigt gibt XP je nach Serie, Zurücknehmen bucht genau diese XP zurück. Zweimal derselbe Aufruf ändert nichts.',
     inputSchema: {
       habit: z.enum(DAILY_HABIT_KEYS as [string, ...string[]]).describe('Schlüssel der Gewohnheit.'),
       done: z.boolean().describe('Zielzustand.'),
@@ -286,20 +289,21 @@ export function createDashboardMcpServer(principal: McpPrincipal): McpServer {
 
   server.registerTool('goal_create', {
     title: 'Ziel anlegen',
-    description: 'Legt ein neues Ziel mit Status "offen" an.',
+    description: 'Legt ein neues Ziel mit Status "offen" an. Dasselbe offene Ziel im selben Zeitraum wird nicht doppelt angelegt (created=false).',
     inputSchema: {
       title: z.string().describe('Titel des Ziels.'),
       period: z.enum(GOAL_PERIODS).optional().describe('Standard: month.'),
-      month: z.string().optional().describe('YYYY-MM. Standard: aktueller Monat.'),
+      month: z.string().optional().describe('Nur bei period month: YYYY-MM. Standard: aktueller Monat.'),
+      week_of: z.string().optional().describe('Nur bei period week: irgendein Tag der Woche, YYYY-MM-DD. Standard: diese Woche.'),
       category: z.enum(GOAL_CATEGORIES).optional(),
-      pinned: z.boolean().optional().describe('Auf der Startseite anpinnen.'),
+      pinned: z.boolean().optional().describe('Als wichtig markieren.'),
     },
     annotations: WRITES,
   }, (args) => call(goalsRoute.POST, 'POST', args));
 
   server.registerTool('goal_update', {
     title: 'Ziel ändern',
-    description: 'Ändert Status, Titel, Kategorie oder Pin eines Ziels (id aus get_goals). "erledigt" gibt XP, "abgebrochen" einen deutlichen Abzug.',
+    description: 'Ändert Status, Titel, Kategorie oder Pin eines Ziels (id aus get_goals). "erledigt" gibt XP, zurück auf "offen" nimmt sie wieder weg. "abgebrochen" kostet nichts.',
     inputSchema: {
       id: z.string().describe('id aus get_goals.'),
       status: z.enum(GOAL_STATUSES).optional(),
@@ -314,15 +318,18 @@ export function createDashboardMcpServer(principal: McpPrincipal): McpServer {
 
   server.registerTool('finance_add_trade', {
     title: 'Finanzen: Kauf/Verkauf buchen',
-    description: 'Bucht einen Kauf, Verkauf oder eine Dividende ins Depot. Ohne price und amount gilt der Schlusskurs am Handelstag. Ein neues Asset (symbol) wird mit dem ersten Kauf angelegt. Gleiche Buchung am selben Tag wird als Duplikat abgelehnt.',
+    description: 'Bucht einen Kauf, Verkauf oder eine Dividende ins Depot: Aktien, ETFs, Krypto und Edelmetalle (Münzen, Barren). Genau eines von asset_id, symbol oder metal angeben. Ohne price und amount gilt der Schlusskurs am Handelstag. Ein neues Asset (symbol) wird mit dem ersten Kauf angelegt. Dieselbe Buchung am selben Tag (gleiche Stückzahl, bei Dividenden gleiches Asset) wird als Duplikat abgelehnt.',
     inputSchema: {
       asset_id: z.string().optional().describe('asset_id aus finance_search_assets (in_ledger). Nicht zusammen mit symbol.'),
       symbol: z.string().optional().describe('symbol aus finance_search_assets (new_listings), z. B. "MSFT" oder "ADA-EUR". Nicht zusammen mit asset_id.'),
+      metal: z.enum(METAL_KEYS as [string, ...string[]]).optional().describe('Nur für eine neue Münze oder einen neuen Barren, statt asset_id/symbol. Braucht name, fine_grams und price oder amount.'),
+      name: z.string().max(80).optional().describe('Name der Münze oder des Barrens, z. B. "Wiener Philharmoniker 1/2 Unze Gold". Nur mit metal.'),
+      fine_grams: z.number().positive().optional().describe('Feingewicht EINES Stücks in Gramm, z. B. 15.55 für 1/2 Unze, 31.1035 für 1 Unze. Nur mit metal.'),
       type: z.enum(['buy', 'sell', 'dividend']),
       date: z.string().optional().describe('Handelstag YYYY-MM-DD (Europe/Vienna). Standard: heute.'),
       time: z.string().optional().describe('Uhrzeit HH:MM (Europe/Vienna). Standard: 12:00.'),
       shares: z.number().positive().optional().describe('Stückzahl (Pflicht bei buy/sell).'),
-      price: z.number().positive().optional().describe('Preis je Stück in currency. Standard: Marktkurs.'),
+      price: z.number().positive().optional().describe('Preis je Stück in currency (nicht je Unze). Standard: Marktkurs; bei Edelmetallen Pflicht, sofern amount fehlt.'),
       amount: z.number().positive().optional().describe('Gesamtbetrag ohne Gebühren in currency. Pflicht bei dividend.'),
       fee: z.number().min(0).optional().describe('Gebühren in currency.'),
       tax: z.number().min(0).optional().describe('Steuern in currency.'),
@@ -337,22 +344,24 @@ export function createDashboardMcpServer(principal: McpPrincipal): McpServer {
 
   server.registerTool('todo_create', {
     title: 'To-do anlegen',
-    description: 'Legt eine Aufgabe im Planer an. Fehlende Felder bekommen die Planer-Standardwerte; Emoji und Thema werden aus dem Titel gewählt.',
+    description: 'Legt eine Aufgabe im Planer an. Fehlende Felder bekommen die Planer-Standardwerte; Emoji und Thema werden aus dem Titel gewählt. Gleicher Titel, Tag und Zeit innerhalb von zehn Minuten gilt als Wiederholung: created=false und die vorhandene Aufgabe.',
     inputSchema: {
       title: z.string().describe('Aufgabentitel.'),
-      id: z.string().optional().describe('Eigene UUID, macht Wiederholungen erkennbar (Duplikat ⇒ Fehler todo_exists).'),
+      id: z.string().optional().describe('Eigene UUID. Derselbe Aufruf mit derselben id und demselben Titel legt nichts doppelt an (created=false).'),
       ...todoFields,
+      allow_duplicate: z.boolean().optional().describe('Nur true, wenn wirklich zwei gleiche Aufgaben am selben Tag gewollt sind.'),
     },
     annotations: WRITES,
   }, (args) => call(todoRoute.POST, 'POST', args));
 
   server.registerTool('todo_update', {
     title: 'To-do ändern',
-    description: 'Ändert die übergebenen Felder einer Aufgabe (id aus get_todos). Zum Verschieben date/slot/time setzen; einen Termin einer wiederkehrenden Aufgabe über completedDates abhaken.',
+    description: 'Ändert die übergebenen Felder einer Aufgabe (id aus get_todos). Zum Erledigen done=true, zum Verschieben date/slot/time setzen. Bei einer wiederkehrenden Aufgabe hakt done nur einen Termin ab: heute oder den in occurrence. changed_fields nennt, was sich wirklich geändert hat.',
     inputSchema: {
       id: z.string().describe('id aus get_todos.'),
       title: z.string().optional(),
       ...todoFields,
+      occurrence: z.string().optional().describe('Nur mit done bei wiederkehrenden Aufgaben: der gemeinte Termin YYYY-MM-DD. Standard: heute.'),
     },
     annotations: WRITES,
   }, (args) => call(todoRoute.PATCH, 'PATCH', args));

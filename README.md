@@ -9,7 +9,7 @@ Ein persönliches Dashboard für Gewohnheiten, Gesundheit, Planung, Reflexion un
 | Heute | Tagesüberblick, Stimmung, Morgenroutine, Tagestext | nur die Grundeinrichtung |
 | Gewohnheiten | Abhaken, Serien, XP und Level | nur die Grundeinrichtung |
 | Ziele und Planer | Ziele, To-dos, Erinnerungen, Kalender lesen | nur die Grundeinrichtung |
-| Finanzen | Depot, Krypto, Metalle, Bargeld, Kursalarme | nur die Grundeinrichtung, KI-Einblicke brauchen Gemini |
+| Finanzen | Depot, Krypto, Metalle, Bargeld, Kursalarme | nur die Grundeinrichtung, KI-Erkennung von Abrechnungen braucht OpenAI |
 | Gesundheit | Erholung, Schlaf, Belastung, Trends | WHOOP oder Apple Health |
 | Reflexion | Tages-, Wochen- und Monatsrückblicke | Notion |
 | Abonnements | Fixkosten und Erinnerungen | Notion |

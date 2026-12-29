@@ -30,7 +30,11 @@ export function viennaTimestamp(now: Date = new Date()): string {
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}${offset}`;
 }
 
-export type AgentWarning = { source: string; message: string };
+/** `unavailable`: the source could not be read, its data is missing. `note`: the data is there, with a caveat. */
+export type AgentWarning = { source: string; kind: 'unavailable' | 'note'; message: string };
+
+/** What an empty or odd-looking block means. */
+export type SourceStatus = 'ok' | 'empty' | 'stale' | 'unavailable';
 
 /** An error whose code/status is safe to show the caller. */
 export class AgentError extends Error {
@@ -44,7 +48,17 @@ export class Warnings {
 
   add(source: string, message: string) {
     // Truncated so a verbose upstream stack can't bloat the response.
-    this.list.push({ source, message: message.slice(0, 300) });
+    this.list.push({ source, kind: 'note', message: message.slice(0, 300) });
+  }
+
+  /** A source that could not be read: its data is missing, not zero. */
+  unavailable(source: string, message: string) {
+    this.list.push({ source, kind: 'unavailable', message: message.slice(0, 300) });
+  }
+
+  /** Did any source with this prefix fail? */
+  failed(prefix: string): boolean {
+    return this.list.some((w) => w.kind === 'unavailable' && w.source.startsWith(prefix));
   }
 
   /**
@@ -55,7 +69,7 @@ export class Warnings {
     try {
       return await run();
     } catch (e: any) {
-      this.add(source, e?.body?.message || e?.message || String(e));
+      this.unavailable(source, e?.body?.message || e?.message || String(e));
       return fallback;
     }
   }

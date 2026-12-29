@@ -1,6 +1,6 @@
 'use client';
 import type { FinanceActivity, ActivityType } from '@/lib/finance/types';
-import { eur } from './format';
+import { eur, foreignValue } from './format';
 import { Money } from './Privacy';
 
 const LABEL: Record<ActivityType, string> = {
@@ -27,7 +27,10 @@ export function ActivitiesList({ activities, limit = 8 }: { activities: FinanceA
             <div className="text-sm font-medium truncate">{a.name}</div>
             <div className="text-xs text-muted">{LABEL[a.type]} · {fmtDate(a.datetime)}</div>
           </div>
-          <Money className="text-sm font-semibold tabular-nums shrink-0">{eur(a.amount, { decimals: true })}</Money>
+          <div className="shrink-0 text-right tabular-nums">
+            <Money className="text-sm font-semibold">{eur(a.amount, { decimals: true })}</Money>
+            {foreignValue(a).amount && <div className="text-xs text-muted"><Money>{foreignValue(a).amount}</Money></div>}
+          </div>
         </li>
       ))}
     </ul>

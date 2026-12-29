@@ -5,7 +5,7 @@ import { getSubscriptions } from '@/lib/subscriptions/notion';
 import { buildUpcoming, computeTotals, parseIsoDate, startOfToday } from '@/lib/subscriptions/schedule';
 import { LEAD_DAYS, MIN_AMOUNT_EUR } from '@/lib/subscriptions/telegram';
 import type { Subscription } from '@/lib/subscriptions/types';
-import type { Warnings } from '../envelope';
+import type { SourceStatus, Warnings } from '../envelope';
 import { CURRENCY, compact, formatEur, plural, ratioPct, round, sentences } from '../format';
 
 /** Default horizon for "was steht an" — long enough for a monthly overview. */
@@ -20,7 +20,10 @@ export async function buildSubscriptions(
     return compact({
       currency: CURRENCY,
       available: false,
-      summary: 'Keine Abonnement-Daten verfügbar — Details siehe warnings.',
+      status: (warn.failed('subscriptions.notion') ? 'unavailable' : 'empty') satisfies SourceStatus,
+      summary: warn.failed('subscriptions.notion')
+        ? 'Die Abonnements konnten nicht aus Notion gelesen werden. Ob Abbuchungen anstehen, ist deshalb unbekannt.'
+        : 'In Notion sind keine Abonnements eingetragen.',
     });
   }
 
@@ -42,6 +45,7 @@ export async function buildSubscriptions(
   return compact({
     currency: CURRENCY,
     available: true,
+    status: 'ok' satisfies SourceStatus,
     as_of: today.toISOString().slice(0, 10),
     horizon_days: horizon,
 

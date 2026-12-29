@@ -44,9 +44,6 @@ export const FIN_ALERTS = 'finance_alerts'; // price alerts, see lib/finance/ale
 // read-only otherwise. Doc id = period (e.g. "2026-06" or "latest").
 export const BUSINESS_BRIDGE = 'business_bridge';
 
-// Daily passage — read/favourite log. See scripts/passages-schema.sql.
-// The corpus itself is static and lives in lib/passages/, not in the DB.
-export const PASSAGE_LOG = 'passage_log';               // doc id = YYYY-MM-DD
 
 // Abonnements — which upcoming-payment reminders already went to Telegram.
 // Doc id = "<service-slug>__<YYYY-MM-DD due date>", so a reminder is sent once
@@ -281,6 +278,8 @@ export type XPEntry = {
   totalXP: number;
   level: number;
   createdAt: number;
+  /** The achievement this entry belongs to; older entries carry idempotencyKey instead. */
+  subject?: string;
   idempotencyKey?: string;
 };
 

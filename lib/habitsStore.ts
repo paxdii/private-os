@@ -1,10 +1,11 @@
 // Habit day storage — self-hosted Supabase (`private.habits`, doc_id = date,
 // data jsonb). Server-only: pulls in lib/db.ts (node:crypto), so it must never
-// be imported by a client component. Client-safe habit metadata (HABIT_KEYS,
-// labels, the HabitDay type) lives in lib/notion.ts.
+// be imported by a client component. The habits themselves are defined in
+// lib/habits.ts, the HabitDay type lives in lib/notion.ts.
 //
 // Migrated off Notion 2026-07-09; Notion "Habits" DB is kept as a backup only.
 import { db } from './db';
+import { supa } from './supabase';
 import type { HabitDay } from './notion';
 
 const HABITS = 'habits';
@@ -89,31 +90,56 @@ export async function getHabitsForDate(dateISO: string): Promise<HabitDay | null
   return snap.exists ? snapToDay(snap.id, snap.data()) : null;
 }
 
-// Field-level merge: only the fields present on `day` are written; everything
-// else (including untouched habit checkboxes) is preserved. Mirrors the old
-// Notion upsert semantics so partial writes (e.g. health-sync, weekly counters)
-// never clobber a day's other data.
-export async function upsertHabits(day: HabitDay) {
-  const ref = db().collection(HABITS).doc(day.date);
-  const snap = await ref.get();
-  const existing = snap.exists ? snap.data()! : {};
+type DayData = Record<string, any>;
 
-  const habits: Record<string, boolean> = { ...(existing.habits || {}) };
-  if (day.habits) {
-    for (const [k, v] of Object.entries(day.habits)) {
-      if (v != null) habits[k] = !!v;
+/**
+ * Change one day without losing a change someone else makes at the same moment
+ * (app, assistant and the Apple Health shortcut all write the same row). Each
+ * write counts `rev` up and only succeeds on the version it was based on;
+ * otherwise it reads again. `change` returns the new data, or null to delete.
+ */
+async function mutateDay(date: string, change: (existing: DayData | null) => DayData | null): Promise<{ before: DayData | null; after: DayData | null }> {
+  const table = () => supa().from(HABITS);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const read = await table().select('data').eq('doc_id', date).maybeSingle();
+    if (read.error) throw read.error;
+    const before = (read.data?.data as DayData | undefined) ?? null;
+    const next = change(before);
+    if (!before) {
+      if (!next) return { before, after: null };
+      const { error } = await table().insert({ doc_id: date, data: { ...next, rev: 1 } });
+      if (!error) return { before, after: next };
+      if (error.code !== '23505') throw error;
+      continue;
     }
+    const write = next ? table().update({ data: { ...next, rev: (Number(before.rev) || 0) + 1 } }) : table().delete();
+    const guarded = before.rev == null ? write.is('data->>rev', null) : write.eq('data->>rev', String(before.rev));
+    const { data: won, error } = await guarded.eq('doc_id', date).select('doc_id');
+    if (error) throw error;
+    if (won?.length) return { before, after: next };
   }
+  throw new Error('Der Tag wurde gerade mehrfach gleichzeitig geändert. Bitte noch einmal versuchen.');
+}
 
-  const data: Record<string, any> = { ...existing, date: day.date, habits };
-  const numFields = ['mood', 'gymWeek', 'saunaWeek', 'schritte', 'gewicht', 'aktiveKalorien'] as const;
-  const textFields = ['notiz', 'dankbar', 'intention', 'gutGemacht', 'besserMorgen', 'vacationLabel'] as const;
-  for (const f of numFields) if (day[f] != null) data[f] = day[f];
-  for (const f of textFields) if (day[f] != null) data[f] = day[f];
-  if (day.vacation != null) data.vacation = day.vacation;
+const NUMBER_FIELDS = ['mood', 'gymWeek', 'saunaWeek', 'schritte', 'gewicht', 'aktiveKalorien'] as const;
+const TEXT_FIELDS = ['notiz', 'dankbar', 'intention', 'gutGemacht', 'besserMorgen', 'vacationLabel'] as const;
 
-  await ref.set(data);
-  return { id: day.date };
+/** Write only the fields present on `day`; everything else on that day stays. */
+export async function upsertHabits(
+  day: HabitDay,
+  /** Last word on the merged checkboxes, computed from what is really stored. */
+  finish?: (habits: Record<string, boolean>, stored: HabitDay | null) => void,
+): Promise<{ before: HabitDay | null; after: HabitDay }> {
+  const { before, after } = await mutateDay(day.date, (existing) => {
+    const habits: Record<string, boolean> = { ...(existing?.habits || {}) };
+    for (const [k, v] of Object.entries(day.habits || {})) if (v != null) habits[k] = !!v;
+    finish?.(habits, existing ? snapToDay(day.date, existing) : null);
+    const data: DayData = { ...(existing || {}), date: day.date, habits };
+    for (const f of [...NUMBER_FIELDS, ...TEXT_FIELDS]) if (day[f] != null) data[f] = day[f];
+    if (day.vacation != null) data.vacation = day.vacation;
+    return data;
+  });
+  return { before: before ? snapToDay(day.date, before) : null, after: snapToDay(day.date, after!) };
 }
 
 // The 7 ISO-week dates (Monday … Sunday) containing the given date.
@@ -187,8 +213,7 @@ function isEmptyDay(data: Record<string, any>): boolean {
   const habitsOn = Object.values(data.habits || {}).some((v) => !!v);
   if (habitsOn) return false;
   const meaningful = [
-    'mood', 'gymWeek', 'saunaWeek', 'schritte', 'gewicht', 'aktiveKalorien',
-    'notiz', 'dankbar', 'intention', 'gutGemacht', 'besserMorgen',
+    ...NUMBER_FIELDS, 'notiz', 'dankbar', 'intention', 'gutGemacht', 'besserMorgen',
   ];
   return !meaningful.some((f) => data[f] != null && data[f] !== '' && data[f] !== 0);
 }
@@ -210,49 +235,23 @@ export async function setVacationRange(
   const removed: string[] = [];
 
   for (const date of dates) {
-    const ref = db().collection(HABITS).doc(date);
-    const snap = await ref.get();
-    const existing = snap.exists ? snap.data()! : {};
-
-    if (on) {
-      const data: Record<string, any> = {
-        ...existing,
-        date,
-        habits: existing.habits || {},
-        vacation: true,
-      };
-      if (label != null) {
-        if (label.trim()) data.vacationLabel = label.trim();
-        else delete data.vacationLabel;
+    const { before, after } = await mutateDay(date, (existing) => {
+      if (on) {
+        const data: DayData = { ...(existing || {}), date, habits: existing?.habits || {}, vacation: true };
+        if (label != null) {
+          if (label.trim()) data.vacationLabel = label.trim();
+          else delete data.vacationLabel;
+        }
+        return data;
       }
-      await ref.set(data);
-      continue;
-    }
-
-    if (!snap.exists) continue; // nothing to clear — don't create a row
-    const data = { ...existing };
-    delete data.vacation;
-    delete data.vacationLabel;
-    if (isEmptyDay(data)) {
-      await ref.delete();
-      removed.push(date);
-    } else {
-      await ref.set(data);
-    }
+      if (!existing) return null; // nothing to clear — don't create a row
+      const data = { ...existing };
+      delete data.vacation;
+      delete data.vacationLabel;
+      return isEmptyDay(data) ? null : data;
+    });
+    if (before && !after) removed.push(date);
   }
 
   return { dates, removed };
-}
-
-// Increment a numeric counter on a habits row (gym/sauna weekly count).
-export async function bumpCounter(dateISO: string, field: 'Gym_Week' | 'Sauna_Week', delta: number) {
-  const existing = await getHabitsForDate(dateISO);
-  const key = field === 'Gym_Week' ? 'gymWeek' : 'saunaWeek';
-  const cur = (existing as any)?.[key] || 0;
-  const next = Math.max(0, cur + delta);
-  const day: HabitDay = { date: dateISO, habits: existing?.habits || {} };
-  if (field === 'Gym_Week') day.gymWeek = next;
-  else day.saunaWeek = next;
-  await upsertHabits(day);
-  return next;
 }

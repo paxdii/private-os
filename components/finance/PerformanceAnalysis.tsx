@@ -2,29 +2,15 @@
 import { useMemo } from 'react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import type { FinanceActivity, ValuePoint } from '@/lib/finance/types';
-import { signedPct } from './format';
+import { stepReturn } from '@/lib/finance/returns';
+import { dayLabel, pct, signedPct, timeAxis } from './format';
 
-function externalFlow(activities: FinanceActivity[], from: string, to: string) {
-  return activities.reduce((sum, item) => {
-    const date = item.datetime.slice(0, 10);
-    if (date <= from || date > to) return sum;
-    if (item.type === 'deposit' || item.type === 'transfer_in') return sum + Math.abs(item.amount);
-    if (item.type === 'withdrawal' || item.type === 'transfer_out') return sum - Math.abs(item.amount);
-    return sum;
-  }, 0);
-}
-
-// The imported history and the ledger's own valuation use different price
-// sources, so the one step across `cutoverDate` is treated as flat instead of
-// as a gain or loss. Everything either side of it is compared normally.
 export function PerformanceAnalysis({ series, activities, cutoverDate }: {
   series: ValuePoint[]; activities: FinanceActivity[]; cutoverDate?: string | null;
 }) {
   const analytics = useMemo(() => {
     const points = [...series].filter((point) => Number.isFinite(point.value) && point.value > 0);
-    const crosses = (from: ValuePoint, to: ValuePoint) => !!cutoverDate && from.date < cutoverDate && to.date >= cutoverDate;
-    const step = (from: ValuePoint, to: ValuePoint) => crosses(from, to)
-      ? 0 : (to.value - from.value - externalFlow(activities, from.date, to.date)) / from.value;
+    const step = (from: ValuePoint, to: ValuePoint) => stepReturn(activities, from, to, cutoverDate);
     let index = 100;
     let peak = 100;
     const drawdown = points.map((point, position) => {
@@ -59,15 +45,15 @@ export function PerformanceAnalysis({ series, activities, cutoverDate }: {
         <span>{monthLabel(month)}</span><strong>{result == null ? '—' : signedPct(result)}</strong>
       </div>)}
     </div> : <p className="text-secondary text-sm">Noch keine vergleichbaren Monatswerte.</p>}
-    <p className="finance-footnote">Wertänderung je Monat ohne Ein- und Auszahlungen.</p>
+    <p className="finance-footnote">Wertänderung je Monat, Käufe, Verkäufe und Ein- und Auszahlungen herausgerechnet.</p>
     <div className="finance-analysis__drawdown-head"><span>Größter Rückgang</span><strong>{analytics.worst == null ? '—' : signedPct(analytics.worst / 100)}</strong></div>
     {analytics.drawdown.length > 1 && <div className="finance-analysis__chart"><ResponsiveContainer width="100%" height="100%">
       <LineChart data={analytics.drawdown} margin={{ top: 5, right: 6, bottom: 0, left: 0 }}>
         <CartesianGrid vertical={false} stroke="rgba(255,255,255,.06)" />
-        <XAxis dataKey="date" minTickGap={50} tickFormatter={(date) => String(date).slice(2, 7)} tick={{ fill: 'rgba(255,255,255,.42)', fontSize: 10 }} axisLine={false} tickLine={false} />
-        <YAxis width={38} tickFormatter={(value) => `${Number(value).toFixed(0)}%`} tick={{ fill: 'rgba(255,255,255,.42)', fontSize: 10 }} axisLine={false} tickLine={false} />
-        <Tooltip contentStyle={{ background: '#2a272b', border: 0, borderRadius: 12, boxShadow: '0 8px 24px rgba(0,0,0,.4)', fontSize: 12 }} formatter={(value: number) => [`${value.toFixed(1)}%`, 'Rückgang']} />
-        <Line dataKey="value" type="monotone" stroke="#c97b5a" strokeWidth={2} dot={false} />
+        <XAxis {...timeAxis(analytics.drawdown)} minTickGap={24} tick={{ fill: 'rgba(255,255,255,.42)', fontSize: 10 }} axisLine={false} tickLine={false} />
+        <YAxis width={48} tickCount={4} tickFormatter={(value) => pct(Number(value) / 100, (analytics.worst ?? 0) > -4 ? 1 : 0)} tick={{ fill: 'rgba(255,255,255,.42)', fontSize: 10 }} axisLine={false} tickLine={false} />
+        <Tooltip contentStyle={{ background: '#2a272b', border: 0, borderRadius: 12, boxShadow: '0 8px 24px rgba(0,0,0,.4)', fontSize: 12 }} labelFormatter={(time) => dayLabel(Number(time))} formatter={(value: number) => [pct(value / 100), 'Rückgang']} />
+        <Line animationDuration={400} dataKey="value" type="monotone" stroke="#c97b5a" strokeWidth={2} dot={false} />
       </LineChart>
     </ResponsiveContainer></div>}
   </section>;

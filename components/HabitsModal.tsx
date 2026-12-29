@@ -2,15 +2,14 @@
 import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
-  CATEGORY_META, DAILY_HABITS, WEEKLY_HABITS, computeBestStreak, dailyHabitsOn, isBestDay, isVacationDay,
+  CATEGORY_META, DAILY_HABITS, WEEKLY_HABITS, computeBestStreak, countedDays, habitTotals, isVacationDay,
   weeklySummary, weeklyWeeks, type HabitCategory, type WeeklyWeek,
 } from '@/lib/habits';
 import { appToday } from '@/lib/date';
 import { HabitIcon } from '@/components/HabitIcon';
-import { dailyHabitPenalty, dailyHabitXP, perfectDayPenalty, perfectDayXP } from '@/lib/xp';
+import { saveHabitDay } from '@/lib/habitsClient';
 import type { HabitDay } from '@/lib/notion';
 import { AnimatedTabs } from '@/components/AnimatedTabs';
-import { awardXP } from '@/components/XPBar';
 import { fetchCached, bustCache } from '@/lib/fetchCache';
 import { IconClose, IconPause, IconPlay, IconVacation } from '@/components/icons';
 
@@ -37,14 +36,11 @@ export function HabitsModal({ open, onClose }: { open: boolean; onClose: () => v
   return createPortal((
     <div
       className="safe-modal-overlay fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-3 md:p-6 fade-in"
-      style={{ background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(4px)' }}
+      style={{ background: 'rgba(0,0,0,0.6)' }}
       onClick={onClose}
     >
       <div
         className="card w-full max-w-7xl my-auto"
-        // Near-opaque surface so a full-screen modal isolates its content cleanly
-        // (the translucent glass card alone would let the page text bleed through).
-        style={{ background: 'rgba(20,14,15,0.985)' }}
         role="dialog"
         aria-modal="true"
         aria-label="Habits"
@@ -146,7 +142,6 @@ function HabitsModalContent({ onClose }: { onClose: () => void }) {
     () => new Set(dayList.filter(d => isVacationDay(dayMap.get(d)))),
     [dayList, dayMap],
   );
-  const trackedDays = useMemo(() => dayList.filter(d => !vacationDays.has(d)), [dayList, vacationDays]);
 
   async function saveVacation(startISO: string, endISO: string, on: boolean, label?: string) {
     setBusy('vacation');
@@ -172,56 +167,28 @@ function HabitsModalContent({ onClose }: { onClose: () => void }) {
     }
   }
 
+  function replaceDay(next: HabitDay) {
+    setDays(arr => [...arr.filter(d => d.date !== next.date), next].sort((a, b) => a.date.localeCompare(b.date)));
+  }
+
   async function toggle(habitKey: string, dateISO: string) {
     setBusy(`${habitKey}-${dateISO}`);
-    const cur = dayMap.get(dateISO) || { date: dateISO, habits: {} };
-    const wasChecked = !!cur.habits?.[habitKey as any];
-    const wasBestDay = isBestDay(cur.habits, dateISO);
-    const habits = { ...(cur.habits || {}), [habitKey]: !wasChecked } as Record<string, boolean | undefined>;
-    habits.bestDay = isBestDay(habits, dateISO);
-    const next: HabitDay = { ...cur, habits };
-    setDays(arr => {
-      const idx = arr.findIndex(d => d.date === dateISO);
-      if (idx >= 0) { const copy = [...arr]; copy[idx] = next; return copy; }
-      return [...arr, next].sort((a, b) => a.date.localeCompare(b.date));
-    });
+    const before = dayMap.get(dateISO) || { date: dateISO, habits: {} };
+    const value = !before.habits?.[habitKey as any];
+    replaceDay({ ...before, habits: { ...before.habits, [habitKey]: value } });
     try {
-      const r = await fetch('/api/habits', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(next) });
-      if (!r.ok) {
-        const j = await r.json().catch(() => ({}));
-        setErr(j?.message || j?.error || `Speichern fehlgeschlagen (${r.status})`);
-      } else {
-        bustCache('/api/habits');
-        if (!wasChecked && DAILY_HABITS.some(h => h.key === habitKey)) {
-          awardXP(habitKey, dailyHabitXP(streakForDate(habitKey, dateISO, [...history, next])), dateISO, `${dateISO}:${habitKey}`);
-          if (habits.bestDay) awardXP('perfect_day', perfectDayXP(), dateISO, `${dateISO}:perfect_day`);
-        }
-        if (wasChecked && DAILY_HABITS.some(h => h.key === habitKey)) {
-          awardXP(`${habitKey}_missed`, dailyHabitPenalty(streakForDate(habitKey, dateISO, [...history, cur])), dateISO, `${dateISO}:${habitKey}:penalty`);
-          if (wasBestDay && !habits.bestDay) awardXP('perfect_day_missed', perfectDayPenalty(), dateISO, `${dateISO}:perfect_day:penalty`);
-        }
-        setErr(null);
-      }
+      const { day } = await saveHabitDay({ date: dateISO, habits: { [habitKey]: value } });
+      if (day) replaceDay(day);
+      setErr(null);
     } catch (e: any) {
-      setErr(e?.message || 'Netzwerkfehler beim Speichern');
+      replaceDay(before);
+      setErr(e?.message || 'Speichern fehlgeschlagen');
     } finally { setBusy(null); }
   }
 
   // stats — vacation days are left out of both sides of the ratio
-  const totalDone = useMemo(
-    () => days.reduce((s, d) => s + (isVacationDay(d) ? 0 : dailyHabitsOn(d.date).filter(h => d.habits?.[h.key as any]).length), 0),
-    [days],
-  );
-  const possibleDone =
-    days.filter(d => !isVacationDay(d)).reduce((s, d) => s + dailyHabitsOn(d.date).length, 0) || 1;
-  const metPct = Math.round((totalDone / possibleDone) * 100);
-  const bestDays = useMemo(() => {
-    let count = 0, latest = '';
-    for (const d of days) {
-      if (!isVacationDay(d) && isBestDay(d.habits, d.date)) { count++; if (!latest || d.date > latest) latest = d.date; }
-    }
-    return { count, latest };
-  }, [days]);
+  const firstDay = history.length ? history[0].date : days[0]?.date;
+  const totals = useMemo(() => habitTotals(dayList, dayMap, todayISO, firstDay), [dayList, dayMap, todayISO, firstDay]);
   const bestStreak = useMemo(() => Math.max(0, ...DAILY_HABITS.map(h => computeBestStreak(h.key, histRows))), [histRows]);
 
   return (
@@ -243,7 +210,8 @@ function HabitsModalContent({ onClose }: { onClose: () => void }) {
             type="button"
             onClick={onClose}
             aria-label="Schließen"
-            className="grid h-9 w-9 place-items-center rounded-full border border-white/[0.08] text-secondary transition hover:bg-white/[0.07] hover:text-white"
+            autoFocus
+            className="btn-ghost h-11 w-11 shrink-0 !p-0"
           >
             <IconClose size={18} />
           </button>
@@ -280,7 +248,7 @@ function HabitsModalContent({ onClose }: { onClose: () => void }) {
       {err && (
         <div className="notice notice--error mb-4">
           <div className="flex items-start gap-3">
-            <span className="text-red text-sm font-semibold">Notion-Fehler</span>
+            <span className="text-red text-sm font-semibold">Fehler</span>
             <p className="text-secondary text-xs flex-1 break-words">{err}</p>
           </div>
         </div>
@@ -291,7 +259,7 @@ function HabitsModalContent({ onClose }: { onClose: () => void }) {
           mode={mode}
           dayList={dayList}
           dayMap={dayMap}
-          days={days}
+          firstDay={firstDay}
           todayISO={todayISO}
           vacationDays={vacationDays}
           pausedMonths={pausedMonths}
@@ -303,17 +271,13 @@ function HabitsModalContent({ onClose }: { onClose: () => void }) {
         />
       ) : (
         <AnalyseView
-          mode={mode}
           dayList={dayList}
           dayMap={dayMap}
-          days={days}
           todayISO={todayISO}
-          trackedDays={trackedDays}
           vacationDays={vacationDays}
           pausedMonths={pausedMonths}
-          metPct={metPct}
-          totalDone={totalDone}
-          bestDays={bestDays}
+          totals={totals}
+          firstDay={firstDay}
           bestStreak={bestStreak}
         />
       )}
@@ -321,11 +285,11 @@ function HabitsModalContent({ onClose }: { onClose: () => void }) {
   );
 }
 
-function TrackerGrid({ mode, dayList, dayMap, days, todayISO, vacationDays, pausedMonths, anchorMonth, busy, loading, onToggle, onTogglePause }: {
+function TrackerGrid({ mode, dayList, dayMap, firstDay, todayISO, vacationDays, pausedMonths, anchorMonth, busy, loading, onToggle, onTogglePause }: {
   mode: Mode;
   dayList: string[];
   dayMap: Map<string, HabitDay>;
-  days: HabitDay[];
+  firstDay?: string;
   todayISO: string;
   vacationDays: Set<string>;
   pausedMonths: Record<string, string[]>;
@@ -339,7 +303,7 @@ function TrackerGrid({ mode, dayList, dayMap, days, todayISO, vacationDays, paus
   return (
     <>
       {vacationRanges.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[16px] border border-white/[0.06] bg-white/[0.025] px-3 py-2.5">
+        <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 inset px-3 py-2.5">
           <IconVacation size={14} className="shrink-0 text-white/40" />
           <span className="label">Urlaub</span>
           <span className="text-xs text-secondary">
@@ -353,7 +317,7 @@ function TrackerGrid({ mode, dayList, dayMap, days, todayISO, vacationDays, paus
 
       {/* Mobile compact view */}
       <div className="md:hidden">
-        <CompactHabitOverview mode={mode} dayList={dayList} dayMap={dayMap} days={days} todayISO={todayISO} vacationDays={vacationDays} pausedMonths={pausedMonths} anchorMonth={anchorMonth} busy={busy} onToggle={onToggle} onTogglePause={onTogglePause} />
+        <CompactHabitOverview mode={mode} dayList={dayList} dayMap={dayMap} firstDay={firstDay} todayISO={todayISO} vacationDays={vacationDays} pausedMonths={pausedMonths} anchorMonth={anchorMonth} busy={busy} onToggle={onToggle} onTogglePause={onTogglePause} />
       </div>
 
       {/* Desktop grid */}
@@ -465,7 +429,6 @@ function TrackerGrid({ mode, dayList, dayMap, days, todayISO, vacationDays, paus
                                 <WeeklyProgress weeks={weeks} color={meta.color} />
                               </div>
                               <PauseControl
-                                habitKey={h.key}
                                 mode={mode}
                                 anchorMonth={anchorMonth}
                                 pausedMonths={monthsPaused}
@@ -488,36 +451,28 @@ function TrackerGrid({ mode, dayList, dayMap, days, todayISO, vacationDays, paus
   );
 }
 
-function AnalyseView({ mode, dayList, dayMap, days, todayISO, trackedDays, vacationDays, pausedMonths, metPct, totalDone, bestDays, bestStreak }: {
-  mode: Mode;
+function AnalyseView({ dayList, dayMap, todayISO, vacationDays, pausedMonths, totals, firstDay, bestStreak }: {
   dayList: string[];
   dayMap: Map<string, HabitDay>;
-  days: HabitDay[];
   todayISO: string;
-  trackedDays: string[];
   vacationDays: Set<string>;
   pausedMonths: Record<string, string[]>;
-  metPct: number;
-  totalDone: number;
-  bestDays: { count: number; latest: string };
+  totals: ReturnType<typeof habitTotals>;
+  firstDay?: string;
   bestStreak: number;
 }) {
-  const trackedUpToToday = trackedDays.filter(d => d <= todayISO).length;
-  // Nothing in this period was meant to be tracked (e.g. a week fully on
-  // vacation) — a percentage would read as a failure rather than an absence.
-  const nothingToTrack = trackedUpToToday === 0;
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <BigStat
           label="Erfüllt"
-          value={nothingToTrack ? '—' : `${metPct}%`}
-          sub={vacationDays.size ? `ohne ${vacationDays.size} Urlaubstag${vacationDays.size === 1 ? '' : 'e'}` : undefined}
-          tone={nothingToTrack ? undefined : metPct >= 70 ? 'green' : metPct >= 40 ? 'yellow' : 'red'}
+          // Nothing to measure yet (vacation, a week that just began) is no 0 %.
+          value={totals.possible ? `${Math.round((totals.done / totals.possible) * 100)} %` : '–'}
+          sub={[totals.days ? `an ${totals.days} ${totals.days === 1 ? 'abgeschlossenen Tag' : 'abgeschlossenen Tagen'}` : 'Noch kein Tag abgeschlossen', vacationDays.size ? 'ohne Urlaub' : ''].filter(Boolean).join(', ')}
         />
-        <BigStat label="Beste Tage" value={`${bestDays.count}`} sub={bestDays.latest ? new Date(bestDays.latest).toLocaleDateString('de-DE') : ''} />
-        <BigStat label="Erledigt" value={`${totalDone}`} />
-        <BigStat label="Längste Serie" value={`${bestStreak}d`} />
+        <BigStat label="Erledigt" value={`${totals.done}`} sub={totals.possible ? `von ${totals.possible} möglichen` : undefined} />
+        <BigStat label="Tage mit allen Habits" value={`${totals.perfect}`} />
+        <BigStat label="Längste Serie" value={`${bestStreak}`} sub={bestStreak === 1 ? 'Tag' : 'Tage'} />
       </div>
 
       <div>
@@ -532,16 +487,15 @@ function AnalyseView({ mode, dayList, dayMap, days, todayISO, trackedDays, vacat
               <section key={cat} className="space-y-2">
                 <div className="label" style={{ color: meta.color }}>{meta.label}</div>
                 {dailyInCat.map(h => {
-                  const count = dayList.filter(d => !!dayMap.get(d)?.habits?.[h.key as any]).length;
-                  // A habit added mid-range is only measured against the days it
-                  // existed for, so it doesn't start life looking like a failure.
-                  const eligible = trackedDays.filter(d => d <= todayISO && (!h.since || d >= h.since)).length;
+                  const counted = countedDays(h, dayList, dayMap, todayISO, firstDay);
+                  const count = counted.filter(d => !!dayMap.get(d)?.habits?.[h.key as any]).length;
+                  const eligible = counted.length;
                   // Daily habits on an all-vacation period have no target to hit.
                   const dashed = eligible === 0;
                   const target = Math.max(1, eligible);
                   const pct = dashed ? 0 : Math.min(100, (count / target) * 100);
                   return (
-                    <div key={h.key} className="rounded-[16px] border border-white/[0.06] bg-white/[0.025] px-3 py-2.5">
+                    <div key={h.key} className="inset px-3 py-2.5">
                       <div className="flex items-center gap-2.5">
                         <HabitIcon iconKey={h.iconKey} size={15} color={meta.color} className="shrink-0 opacity-80" />
                         <span className="min-w-0 flex-1 truncate text-sm font-medium text-white/70">{h.label}</span>
@@ -559,7 +513,7 @@ function AnalyseView({ mode, dayList, dayMap, days, todayISO, trackedDays, vacat
                   return (
                     <div
                       key={h.key}
-                      className="rounded-[16px] border border-white/[0.06] bg-white/[0.025] px-3 py-2.5"
+                      className="inset px-3 py-2.5"
                       style={{ opacity: fullyPaused ? 0.5 : 1 }}
                     >
                       <div className="flex items-center gap-2.5">
@@ -582,11 +536,11 @@ function AnalyseView({ mode, dayList, dayMap, days, todayISO, trackedDays, vacat
   );
 }
 
-function CompactHabitOverview({ mode, dayList, dayMap, days, todayISO, vacationDays, pausedMonths, anchorMonth, busy, onToggle, onTogglePause }: {
+function CompactHabitOverview({ mode, dayList, dayMap, todayISO, firstDay, vacationDays, pausedMonths, anchorMonth, busy, onToggle, onTogglePause }: {
+  firstDay?: string;
   mode: Mode;
   dayList: string[];
   dayMap: Map<string, HabitDay>;
-  days: HabitDay[];
   todayISO: string;
   vacationDays: Set<string>;
   pausedMonths: Record<string, string[]>;
@@ -607,13 +561,14 @@ function CompactHabitOverview({ mode, dayList, dayMap, days, todayISO, vacationD
             <section key={cat} className="space-y-2">
               <div className="label" style={{ color: meta.color }}>{meta.label}</div>
               {dailyInCat.map(h => {
-                const count = dayList.filter(d => !!dayMap.get(d)?.habits?.[h.key as any]).length;
-                const eligible = dayList.filter(d => d <= todayISO && !vacationDays.has(d) && (!h.since || d >= h.since)).length;
+                const counted = countedDays(h, dayList, dayMap, todayISO, firstDay);
+                const count = counted.filter(d => !!dayMap.get(d)?.habits?.[h.key as any]).length;
+                const eligible = counted.length;
                 const dashed = eligible === 0;
                 const target = Math.max(1, eligible);
                 const pct = dashed ? 0 : Math.min(100, (count / target) * 100);
                 return (
-                  <div key={h.key} className="rounded-[16px] border border-white/[0.06] bg-white/[0.025] px-3 py-2.5">
+                  <div key={h.key} className="inset px-3 py-2.5">
                     <div className="flex items-center gap-2.5">
                       <HabitIcon iconKey={h.iconKey} size={15} color={meta.color} className="shrink-0 opacity-80" />
                       <span className="min-w-0 flex-1 truncate text-sm font-medium text-white/70">{h.label}</span>
@@ -818,7 +773,7 @@ function WeeklyHabitCard({ habit, weeks, color, mode, anchorMonth, pausedMonths,
 }) {
   const fullyPaused = weeks.length > 0 && weeks.every(w => w.skipped);
   return (
-    <div className="rounded-[16px] border border-white/[0.06] bg-white/[0.025] px-3 py-2.5">
+    <div className="inset px-3 py-2.5">
       <div className="flex items-center gap-2.5" style={{ opacity: fullyPaused ? 0.5 : 1 }}>
         <HabitIcon iconKey={habit.iconKey} size={15} color={color} className="shrink-0 opacity-80" />
         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-white/62">{habit.label}</span>
@@ -829,7 +784,6 @@ function WeeklyHabitCard({ habit, weeks, color, mode, anchorMonth, pausedMonths,
           <WeeklyProgress weeks={weeks} color={color} />
         </div>
         <PauseControl
-          habitKey={habit.key}
           mode={mode}
           anchorMonth={anchorMonth}
           pausedMonths={pausedMonths}
@@ -843,8 +797,7 @@ function WeeklyHabitCard({ habit, weeks, color, mode, anchorMonth, pausedMonths,
 
 // Per-month pause: a habit that is simply out of season (sauna in summer)
 // should not read as failed every week, nor bleed XP on the Today page.
-function PauseControl({ habitKey, mode, anchorMonth, pausedMonths, busy, onToggle }: {
-  habitKey: string;
+function PauseControl({ mode, anchorMonth, pausedMonths, busy, onToggle }: {
   mode: Mode;
   anchorMonth: string;
   pausedMonths: string[];
@@ -940,12 +893,10 @@ function VacationPanel({ todayISO, vacationDays, busy, onSave, onClose }: {
   );
 }
 
-const TONE_COLORS = { green: 'var(--success)', yellow: 'var(--warning)', red: 'var(--error)' } as const;
-
-function BigStat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: keyof typeof TONE_COLORS }) {
+function BigStat({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
-    <div className="rounded-[18px] border border-white/[0.06] bg-white/[0.025] px-3 py-4 text-center">
-      <div className="text-3xl md:text-4xl font-semibold" style={{ color: tone ? TONE_COLORS[tone] : 'var(--fg)' }}>
+    <div className="inset px-3 py-4 text-center">
+      <div className="num text-3xl font-semibold md:text-4xl">
         {value}
       </div>
       <div className="label mt-2">{label}</div>
@@ -1032,18 +983,6 @@ function fmtRange(mode: Mode, start: Date, end: Date) {
   if (mode === 'month') return start.toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
   const opts: Intl.DateTimeFormatOptions = { day: '2-digit', month: '2-digit' };
   return `${start.toLocaleDateString('de-DE', opts)} – ${end.toLocaleDateString('de-DE', opts)}`;
-}
-function streakForDate(habitKey: string, dateISO: string, days: HabitDay[]) {
-  const map = new Map(days.map(d => [d.date, !!d.habits?.[habitKey as any]]));
-  const ref = new Date(dateISO);
-  let streak = 0;
-  for (let i = 0; i < 365; i++) {
-    const d = new Date(ref);
-    d.setUTCDate(ref.getUTCDate() - i);
-    const iso = d.toISOString().slice(0, 10);
-    if (map.get(iso)) streak++; else break;
-  }
-  return streak;
 }
 function shift(d: Date, mode: Mode, by: number): Date {
   const c = new Date(d);

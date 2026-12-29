@@ -19,7 +19,8 @@ export function supa(): SupabaseClient<any, any, any> {
     throw new Error('Supabase env vars missing (SUPABASE_URL / SUPABASE_SECRET_KEY)');
   }
   client = createClient(url, key, {
-    db: { schema: 'private' },
+    // A server that accepts the connection but never answers must not block a page.
+    db: { schema: 'private', timeout: 15_000 },
     auth: { persistSession: false, autoRefreshToken: false },
     // Next.js patches global fetch and caches GET requests in its Data Cache —
     // even inside `dynamic = 'force-dynamic'` route handlers. supabase-js reads
@@ -28,8 +29,26 @@ export function supa(): SupabaseClient<any, any, any> {
     // WHOOP data). Force every PostgREST call to bypass the cache; this data is
     // tiny and always wants to be fresh.
     global: {
-      fetch: (input: any, init?: any) => fetch(input, { ...init, cache: 'no-store' }),
+      fetch: fetchOnceMore,
     },
   });
+  // The library waits 1 + 2 + 4 seconds before it reports a failed read, and one
+  // answer often needs several reads in a row: with the database down the daily
+  // brief took 21 seconds to say so. fetchOnceMore covers the short hiccup instead.
+  (client as unknown as { rest: { retry?: boolean } }).rest.retry = false;
   return client;
+}
+
+/** Reads get a second try after a moment, writes never do. */
+async function fetchOnceMore(input: any, init?: any): Promise<Response> {
+  const attempt = () => fetch(input, { ...init, cache: 'no-store' });
+  if ((init?.method ?? 'GET') !== 'GET') return attempt();
+  try {
+    const res = await attempt();
+    if (res.status !== 503 && res.status !== 520) return res;
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  return attempt();
 }

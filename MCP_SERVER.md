@@ -35,9 +35,9 @@ gelten dieselben Regeln — Parameter- und Feldprüfung, XP-Vergabe, Not-Aus
 
 ## Tools
 
-**Lesen:** `get_daily_brief`, `get_health`, `get_habits`, `get_reflections`,
+**Lesen:** `get_daily_brief`, `get_weekly_review`, `get_health`, `get_habits`, `get_reflections`,
 `get_goals`, `get_todos`, `get_finance`, `finance_search_assets`,
-`get_subscriptions`, `get_passage`, `get_xp`.
+`get_subscriptions`, `get_xp`.
 
 **Schreiben:** `habit_set_daily`, `habit_set_weekly`, `journal_write`,
 `goal_create`, `goal_update`, `todo_create`, `todo_update`, `todo_delete`
@@ -46,6 +46,22 @@ gelten dieselben Regeln — Parameter- und Feldprüfung, XP-Vergabe, Not-Aus
 Reflexionen (Notion) und Abos sind bewusst nur lesbar. Bei den Finanzen lassen
 sich nur Käufe, Verkäufe und Dividenden buchen (`finance_add_trade`, ohne Preis
 gilt der Schlusskurs am Handelstag); Löschen und Ändern bleibt dem Menschen.
+Neue Münzen und Barren bucht dasselbe Tool mit `metal`, `name` und `fine_grams`
+(Feingewicht je Stück); hier ist der bezahlte Preis Pflicht.
+
+**Verhalten bei Wiederholungen:** Zustände werden gesetzt, nicht umgeschaltet.
+`todo_create` und `goal_create` legen bei einem doppelten Aufruf nichts neu an und
+antworten mit `created: false`, `finance_add_trade` lehnt dieselbe Buchung mit
+`duplicate_trade` ab. `todo_update` nennt in `changed_fields`, was sich geändert hat.
+Bei wiederkehrenden Aufgaben hakt `done` genau einen Termin ab (`occurrence`).
+
+**Ausfälle:** `get_daily_brief` und `get_weekly_review` nennen in `sources` je
+Bereich `ok`, `empty`, `stale` oder `unavailable`. So kann der Assistent „nichts
+eingetragen“ von „gerade nicht erreichbar“ unterscheiden.
+
+ChatGPT merkt sich die Tool-Liste vom Verbinden. Kommen Tools dazu oder ändern
+sie sich: Einstellungen → Apps & Connectors → Connector öffnen → *Aktualisieren*
+(oder trennen und neu verbinden).
 
 ## Sicherheit
 

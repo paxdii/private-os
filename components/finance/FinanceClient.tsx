@@ -27,6 +27,12 @@ export function FinanceClient() {
   const [showEntry, setShowEntry] = useState(false);
   const [entryAssetId, setEntryAssetId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Position | null>(null);
+  const [valueCandles, setValueCandles] = useState(false);
+  useEffect(() => { try { setValueCandles(localStorage.getItem('finance-value-chart-type') === 'candles'); } catch { /* private mode */ } }, []);
+  function chooseValueCandles(next: boolean) {
+    setValueCandles(next);
+    try { localStorage.setItem('finance-value-chart-type', next ? 'candles' : 'line'); } catch { /* private mode */ }
+  }
   useEffect(() => { setDemo(new URLSearchParams(window.location.search).get('demo') === '1'); }, []);
 
   const summaryQ = useCachedFetch<SummaryResp>(demo ? null : '/api/finance/summary', 60_000);
@@ -88,10 +94,17 @@ export function FinanceClient() {
                 </section>
 
                 <section className="finance-panel finance-panel--chart">
-                  <div className="finance-panel-head"><h2>Wertentwicklung</h2></div>
+                  <div className="finance-panel-head"><h2>Wertentwicklung</h2>
+                    <div className="finance-seg" role="group" aria-label="Darstellung">
+                      {([[false, 'Linie'], [true, 'Kerzen']] as const).map(([key, label]) => (
+                        <button key={label} type="button" className={valueCandles === key ? 'is-active' : ''} aria-pressed={valueCandles === key} onClick={() => chooseValueCandles(key)}>{label}</button>
+                      ))}
+                    </div>
+                  </div>
                   <div className="h-[16rem] md:h-[21rem]">
                     <ValueChart
                       series={view.series}
+                      candles={valueCandles}
                       cutoverDate={view.crossesCutover ? summary.historyCutoverDate : null}
                       hideInvested={!!summary.valuationReconciled && !!summary.historyCutoverDate && view.from < summary.historyCutoverDate && view.to >= summary.historyCutoverDate}
                     />
@@ -111,7 +124,7 @@ export function FinanceClient() {
               </aside>
             </div>
 
-            <RealizedHistory activities={summary.activities} assets={assets} />
+            <RealizedHistory activities={summary.activities} assets={assets} series={summary.valueSeries} cutoverDate={summary.historyCutoverDate} benchmark={!demo} />
           </div>
         )}
 

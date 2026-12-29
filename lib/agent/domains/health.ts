@@ -7,14 +7,19 @@
 import { db, WHOOP_DAILY, BLOOD_TESTS, type WhoopDaily } from '@/lib/db';
 import { mergeCurrentDaily, MAX_CURRENT_STALE_DAYS } from '@/lib/whoopMerge';
 import { sportName } from '@/lib/whoop-sports';
+import { baseline, patterns, patternText, type BodyMetric } from '@/lib/health/baseline';
 import { computeBloodInsights, type BloodPanel } from '@/lib/health/blood';
 import { getHabitsRange } from '@/lib/habitsStore';
 import { appToday } from '@/lib/date';
-import type { Warnings } from '../envelope';
+import type { SourceStatus, Warnings } from '../envelope';
 import { type DateRange, previousPeriod, shiftDays } from '../range';
 import { average, compact, compare, de, germanDate, plural, round, sentences } from '../format';
 
-async function loadDaily(fromISO: string, toISO: string): Promise<WhoopDaily[]> {
+const FIELD_NAMES: Record<BodyMetric, string> = {
+  recovery: 'recovery_pct', hrv: 'hrv_ms', rhr: 'resting_hr_bpm', sleepHours: 'sleep_hours', strain: 'strain',
+};
+
+export async function loadDaily(fromISO: string, toISO: string): Promise<WhoopDaily[]> {
   const snap = await db().collection(WHOOP_DAILY)
     .where('date', '>=', fromISO)
     .where('date', '<=', toISO)
@@ -41,15 +46,16 @@ export async function buildHealth(range: DateRange, warn: Warnings, opts: { incl
   // the exact row is the honest answer.
   let snapshotRow: WhoopDaily | null;
   let isCurrent: boolean;
-  if (range.isToday && !range.explicitDate) {
-    const recent = await warn.guard('health.whoop_recent', () => loadDaily(shiftDays(today, -10), today), [] as WhoopDaily[]);
+  let recent: WhoopDaily[] = [];
+  if (range.isToday) {
+    recent = await warn.guard('health.whoop_recent', () => loadDaily(shiftDays(today, -92), today), [] as WhoopDaily[]);
     snapshotRow = mergeCurrentDaily(recent);
     isCurrent = !!snapshotRow;
   } else {
     snapshotRow = days.find((d) => d.date === range.date) ?? null;
     isCurrent = false;
   }
-  if (range.isToday && !snapshotRow) {
+  if (range.isToday && !snapshotRow && !warn.failed('health.whoop')) {
     warn.add('health.whoop', `Keine aktuellen WHOOP-Daten (älter als ${MAX_CURRENT_STALE_DAYS} Tage) — die Synchronisation steht möglicherweise still.`);
   }
 
@@ -59,10 +65,18 @@ export async function buildHealth(range: DateRange, warn: Warnings, opts: { incl
 
   const bodyRow = bodyRows.find((r) => r.date === range.date);
   const snapshot = snapshotRow ? shapeDay(snapshotRow, bodyRow) : undefined;
+  // The merged snapshot may carry last night's recovery next to today's strain:
+  // name the day of every value that is not from the snapshot's own day.
+  const measuredOn = range.isToday && snapshotRow
+    ? compact(Object.fromEntries((['recovery', 'hrv', 'rhr', 'sleepHours', 'strain'] as const).map((field) => {
+        const row = [...recent].reverse().find((d) => d[field] != null);
+        return [FIELD_NAMES[field], row && row.date !== snapshotRow!.date ? row.date : undefined];
+      })))
+    : undefined;
 
   // ── Period averages + comparison to the previous window ────
-  const avg = averages(days);
-  const prevAvg = averages(prevDays);
+  const avg = averages(days, today);
+  const prevAvg = averages(prevDays, today);
   const trend = compact({
     recovery_pct: compare(avg.recovery_pct, prevAvg.recovery_pct, 1, 1),
     hrv_ms: compare(avg.hrv_ms, prevAvg.hrv_ms, 1, 1),
@@ -77,18 +91,33 @@ export async function buildHealth(range: DateRange, warn: Warnings, opts: { incl
         recovery_pct: compare(snapshotRow.recovery, yesterdayRow.recovery, 0, 0),
         hrv_ms: compare(snapshotRow.hrv, yesterdayRow.hrv, 1, 0),
         resting_hr_bpm: compare(snapshotRow.rhr, yesterdayRow.rhr, 0, 0),
-        strain: compare(snapshotRow.strain, yesterdayRow.strain, 1, 0),
+        // Today's strain is still growing, comparing it with a full day would mislead.
+        strain: range.isToday ? undefined : compare(snapshotRow.strain, yesterdayRow.strain, 1, 0),
         sleep_hours: compare(snapshotRow.sleepHours, yesterdayRow.sleepHours, 1, 0),
       })
     : undefined;
 
+  // The seven days before the snapshot, without the day itself.
+  const weekBefore = snapshotRow
+    ? (range.isToday ? recent : await warn.guard('health.whoop_week', () => loadDaily(shiftDays(range.date, -7), range.date), [] as WhoopDaily[]))
+        .filter((d) => d.date < snapshotRow!.date && d.date >= shiftDays(snapshotRow!.date, -7))
+    : [];
   const vs7dAverage = snapshotRow
     ? compact({
-        recovery_pct: compare(snapshotRow.recovery, average(days.slice(-7).map((d) => d.recovery)), 1, 1),
-        hrv_ms: compare(snapshotRow.hrv, average(days.slice(-7).map((d) => d.hrv)), 1, 1),
-        sleep_hours: compare(snapshotRow.sleepHours, average(days.slice(-7).map((d) => d.sleepHours)), 1, 0.2),
+        recovery_pct: compare(snapshotRow.recovery, average(weekBefore.map((d) => d.recovery)), 1, 1),
+        hrv_ms: compare(snapshotRow.hrv, average(weekBefore.map((d) => d.hrv)), 1, 1),
+        sleep_hours: compare(snapshotRow.sleepHours, average(weekBefore.map((d) => d.sleepHours)), 1, 0.2),
       })
     : undefined;
+
+  // Same maths as the Health page: today against the 30 days before.
+  const vsUsual = range.isToday && snapshotRow
+    ? compact(Object.fromEntries((['recovery', 'sleepHours', 'hrv', 'rhr', 'strain'] as BodyMetric[]).map((metric) => {
+        const b = baseline(recent, metric, metric === 'strain' ? shiftDays(today, -1) : today);
+        return [FIELD_NAMES[metric], b?.average != null ? { value: round(b.value, 1), date: b.date, average_30d: round(b.average, 1), delta: round(b.delta, 1), level: b.level, days_measured: b.days } : undefined];
+      })))
+    : undefined;
+  const observed = range.isToday ? patterns(recent, today) : [];
 
   // ── Workouts in the range ──────────────────────────────────
   const workouts = days.flatMap((d) => (d.workouts || []).map((w) => compact({
@@ -112,13 +141,18 @@ export async function buildHealth(range: DateRange, warn: Warnings, opts: { incl
   return compact({
     range: { from: range.from, to: range.to, days: range.days, anchor_date: range.date },
     snapshot: snapshot
-      ? { ...snapshot, is_current: isCurrent, recovery_zone: zone ?? undefined }
+      ? { ...snapshot, is_current: isCurrent, recovery_zone: zone ?? undefined, strain_is_partial: range.isToday && snapshotRow?.date === today ? true : undefined, measured_on: measuredOn }
       : undefined,
     data_available: !!snapshot,
-    comparison: compact({ vs_yesterday: vsYesterday, vs_7day_average: vs7dAverage }),
+    status: (snapshot ? 'ok' : warn.failed('health.whoop') ? 'unavailable' : range.isToday ? 'stale' : 'empty') satisfies SourceStatus,
+    comparison: compact({ vs_yesterday: vsYesterday, vs_7day_average: vs7dAverage, vs_usual: vsUsual }),
     period_averages: { ...avg, days_with_data: days.length },
     previous_period: { from: prev.from, to: prev.to, ...prevAvg },
     trend,
+    patterns: observed.length ? {
+      note: 'Zusammenhänge aus 90 Tagen, keine Ursachen. WHOOP rechnet den Schlaf selbst in die Erholung ein.',
+      items: observed.map((p) => ({ key: p.key, text: patternText(p), difference_points: round(p.difference, 1), clear: p.clear })),
+    } : undefined,
     workouts: {
       count: workouts.length,
       per_week: range.days ? round((workouts.length / range.days) * 7, 1) : undefined,
@@ -129,7 +163,8 @@ export async function buildHealth(range: DateRange, warn: Warnings, opts: { incl
     summary: sentences(
       snapshot
         ? `Am ${snapshot.date}: Recovery ${de(snapshot.recovery_pct, 0)} %${zone ? ` (${zone})` : ''}, HRV ${de(snapshot.hrv_ms)} ms, Ruhepuls ${de(snapshot.resting_hr_bpm, 0)} bpm, Schlaf ${de(snapshot.sleep?.hours)} h.`
-        : 'Für den angefragten Tag liegen keine WHOOP-Daten vor.',
+        : warn.failed('health.whoop') ? 'Die WHOOP-Daten konnten nicht gelesen werden.'
+          : range.isToday ? `Keine WHOOP-Daten aus den letzten ${MAX_CURRENT_STALE_DAYS} Tagen.` : 'Für den angefragten Tag liegen keine WHOOP-Daten vor.',
       trend.recovery_pct?.direction && trend.recovery_pct.direction !== 'stable'
         ? `Die Recovery liegt im ${range.days}-Tage-Schnitt ${trend.recovery_pct.direction === 'up' ? 'über' : 'unter'} der Vorperiode (${de(trend.recovery_pct.current, 0)} % vs. ${de(trend.recovery_pct.previous, 0)} %).`
         : '',
@@ -185,12 +220,12 @@ function shapeDay(d: WhoopDaily, body?: { schritte?: number; gewicht?: number; a
   });
 }
 
-function averages(days: WhoopDaily[]) {
+function averages(days: WhoopDaily[], today: string) {
   return compact({
     recovery_pct: average(days.map((d) => d.recovery), 0),
     hrv_ms: average(days.map((d) => d.hrv), 1),
     resting_hr_bpm: average(days.map((d) => d.rhr), 0),
-    strain: average(days.map((d) => d.strain), 1),
+    strain: average(days.filter((d) => d.date !== today).map((d) => d.strain), 1),
     sleep_hours: average(days.map((d) => d.sleepHours), 1),
     sleep_performance_pct: average(days.map((d) => d.sleepPerformance), 0),
     sleep_efficiency_pct: average(days.map((d) => d.sleepEfficiency), 0),

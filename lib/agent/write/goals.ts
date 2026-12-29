@@ -1,27 +1,21 @@
 // Goal write actions — create a goal, change its status, pin it.
 //
-// XP mirrors components/GoalsPanel.tsx, including the idempotency keys, so the
-// browser and the agent can act on the same goal without double-awarding.
+// Completing a goal earns XP, reopening takes exactly that back. Letting a goal
+// go costs nothing: dropping what no longer fits is a decision, not a failure.
 // Deletion is deliberately absent: it is the one goal operation an agent cannot
 // undo, and nothing in a briefing workflow needs it.
 import {
-  createGoal as storeCreateGoal, updateGoal as storeUpdateGoal, listGoals,
+  createGoal as storeCreateGoal, updateGoal as storeUpdateGoal, getGoal, listGoals,
   type Goal, type GoalCategory, type GoalPeriod, type GoalStatus,
 } from '@/lib/goals';
-import { goalCompletionXP, goalCompletionPenalty, goalGiveUpPenalty } from '@/lib/xp';
-import { awardXP } from '@/lib/xpStore';
+import { goalCompletionXP } from '@/lib/xp';
+import { settleXP, type XPChange } from '@/lib/xpStore';
 import { AgentError } from '../envelope';
 import { compact } from '../format';
-import type { XPChange } from './habits';
 
 export const GOAL_STATUSES = ['offen', 'erledigt', 'abgebrochen'] as const;
 export const GOAL_CATEGORIES = ['Business', 'Health', 'Personal', 'Sonstiges'] as const;
 export const GOAL_PERIODS = ['week', 'month'] as const;
-
-async function grant(source: string, xp: number, date: string | undefined, key: string, out: XPChange[]) {
-  const res = await awardXP({ habit: source, xpGained: xp, date, idempotencyKey: key });
-  out.push({ source, xp: res.duplicate ? 0 : xp, duplicate: res.duplicate });
-}
 
 function shape(g: Goal) {
   return compact({
@@ -35,15 +29,9 @@ function shape(g: Goal) {
   });
 }
 
-/**
- * Goals are addressed by id, and the id is the one internal identifier this API
- * does expose — a write API needs a handle. Reads stay id-free; `find` here maps
- * a title back to an id so the agent can also work from what it read.
- */
 async function findGoal(id: string): Promise<Goal> {
-  const all = await listGoals();
-  const goal = all.find((g) => g.id === id);
-  if (!goal) throw new AgentError('goal_not_found', `Kein Ziel mit der id "${id}" gefunden.`, 404);
+  const goal = await getGoal(id);
+  if (!goal) throw new AgentError('goal_not_found', `Kein Ziel mit der id "${id}" gefunden. Die ids liefert get_goals.`, 404);
   return goal;
 }
 
@@ -54,6 +42,10 @@ export async function createGoal(input: {
   category?: GoalCategory;
   pinned?: boolean;
 }) {
+  // A repeated call must not add the same goal twice.
+  const twin = (await listGoals(input.month)).find((goal) => goal.status === 'offen' && goal.title === input.title
+    && goal.month === input.month && goal.period === input.period);
+  if (twin) return { created: false, goal: shape(twin) };
   const { id } = await storeCreateGoal({
     title: input.title,
     month: input.month,
@@ -88,22 +80,24 @@ export async function updateGoal(input: {
   const after = await findGoal(input.id);
 
   const xp: XPChange[] = [];
-  if (input.status && input.status !== before.status) {
-    if (input.status === 'erledigt') {
-      await grant('goal_completed', goalCompletionXP(), before.month, `goal:${input.id}:completed`, xp);
-    }
-    if (before.status === 'erledigt' && input.status !== 'erledigt') {
-      await grant('goal_uncompleted', goalCompletionPenalty(), before.month, `goal:${input.id}:completed:penalty`, xp);
-    }
-    if (input.status === 'abgebrochen') {
-      await grant('goal_given_up', goalGiveUpPenalty(), before.month, `goal:${input.id}:givenup`, xp);
+  let xpError: string | undefined;
+  if ((before.status === 'erledigt') !== (after.status === 'erledigt')) {
+    try {
+      xp.push(await settleXP({
+        subject: `goal:${input.id}:completed`, source: 'goal_completed', date: before.month,
+        active: after.status === 'erledigt', amount: goalCompletionXP(),
+      }));
+    } catch (error) {
+      console.error('[xp] settle failed', error instanceof Error ? error.message : error);
+      xpError = 'Das Ziel ist gespeichert, aber die XP konnten nicht verbucht werden.';
     }
   }
 
   return {
-    changed: true,
+    changed: (Object.keys(patch) as (keyof Goal)[]).some((key) => patch[key] !== before[key]),
     previous_status: before.status,
     goal: shape(after),
     xp,
+    xp_error: xpError,
   };
 }

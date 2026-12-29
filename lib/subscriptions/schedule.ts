@@ -8,6 +8,7 @@
 // subscription anchored in 2025 therefore still produces a correct 2027 due
 // date without anyone touching Notion.
 
+import { appToday } from '../date';
 import {
   INTERVAL_MONTHS,
   type Interval,
@@ -30,10 +31,10 @@ export function toIsoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Today at UTC midnight — the dashboard is single-timezone (Europe/Vienna) and
- *  all dates involved are whole days, so UTC-normalising avoids DST drift. */
-export function startOfToday(now: Date = new Date()): Date {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+/** The app's current day (Europe/Vienna) at UTC midnight — all dates involved are
+ *  whole days, so doing the maths in UTC avoids DST drift. */
+export function startOfToday(): Date {
+  return parseIsoDate(appToday())!;
 }
 
 /** Add whole months, clamping the day to the target month's length so a

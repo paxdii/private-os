@@ -106,6 +106,25 @@ Eine Fläche trägt entweder `--shadow-n, --lip` (sie liegt oben) oder `--well`
 Zahlen in Statistiken bekommen `.num` (bzw. `.mono`) für Tabellenziffern, damit
 Spalten untereinander stehen.
 
+Zahlen stehen in deutscher Schreibweise: Komma als Dezimalzeichen, geschütztes
+Leerzeichen vor der Einheit (`+11,0 %`, `7,8 h`). Geldbeträge und Prozente der
+Finanzseite kommen aus `components/finance/format.ts`.
+
+---
+
+## Diagramme und Ringe
+
+- Achsen haben runde, gleichmäßige Werte. Skalen mit festem Bereich bleiben fest:
+  Erholung 0–100, Belastung 0–21, Schlaf 0–12.
+- Zeitachsen sind echte Zeitachsen: Der Abstand zwischen zwei Punkten entspricht
+  der Zeit dazwischen, nicht ihrer Nummer.
+- Der laufende Tag darf bei Summen (Belastung, Schritte) zu sehen sein, zählt aber
+  nicht in Schnitte und Vergleiche.
+- Ein Vergleich nennt immer den Bezug („6 Punkte über deinem Schnitt von 64 %“).
+  Zusammenhänge sind keine Ursachen und werden so auch beschriftet.
+- Ringe zeigen ihren Wert sofort, ohne Hochzählen. `<Ring>` braucht ein `label`
+  für Screenreader. Eine Farbe allein trägt nie die Aussage.
+
 ---
 
 ## Komponenten-Muster
@@ -238,3 +257,6 @@ Zustände federn, Farben nicht. `prefers-reduced-motion` wird global respektiert
 | Sage für einen neutralen aktiven Zustand     | `--raised`                                   |
 | Trefferfläche unter 44px                     | `.btn` / `.tile` Mindesthöhen                |
 | Emojis als Icons in UI-Chrome                | SVG-Icons aus `components/icons.tsx`         |
+| Hochzählende Zahlen, pulsierende Flächen     | Übergang von höchstens 500 ms, Zahl sofort   |
+| `0` oder „nichts da“ bei fehlender Quelle    | sagen, dass die Quelle nicht erreichbar ist   |
+| Rot für einen schwachen Tag                  | neutral zeigen, was noch möglich ist          |

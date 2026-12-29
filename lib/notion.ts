@@ -1,24 +1,14 @@
 import { Client } from '@notionhq/client';
 
-export const notion = new Client({ auth: process.env.NOTION_API_KEY || process.env.NOTION_TOKEN! });
+export const notion = new Client({
+  auth: process.env.NOTION_API_KEY || process.env.NOTION_TOKEN!,
+  // Only the isolated test stack sets this (test/stack), to answer locally.
+  baseUrl: process.env.NOTION_API_URL || undefined,
+});
 export const REFLECT_DB = (process.env.NOTION_REFLECT_DB_ID || process.env.NOTION_REFLECT_DB)!;
 
-export const HABIT_KEYS = [
-  'journaling', 'meditation', 'lesen', 'kreatin', 'vitamine',
-  'kalorien', 'skincare', 'reflexion', 'bestDay', 'noPhone', 'noSugar',
-] as const;
-export type HabitKey = typeof HABIT_KEYS[number];
-
-export const HABIT_LABEL: Record<HabitKey, string> = {
-  journaling: 'Journaling', meditation: 'Meditation', lesen: 'Lesen',
-  kreatin: 'Kreatin', vitamine: 'Vitamine', kalorien: 'Kalorien tracken',
-  skincare: 'Skincare', reflexion: 'Reflexion', bestDay: 'Best Day',
-  noPhone: 'Kein Handy am Morgen', noSugar: 'Kein Zucker',
-};
-
-// NOTE: Habit day read/write lives in lib/habitsStore.ts (Supabase-backed).
-// This module keeps only the client-safe habit metadata (HABIT_KEYS, labels,
-// the HabitDay type) plus the Notion-backed reflection entries.
+// Habit days are read and written in lib/habitsStore.ts (Supabase), the habits
+// themselves are defined in lib/habits.ts. Only the day type lives here.
 export type HabitDay = {
   id?: string;
   date: string; // YYYY-MM-DD

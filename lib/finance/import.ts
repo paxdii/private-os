@@ -1,16 +1,16 @@
 // Reads trades out of a broker PDF or CSV (trade confirmations, account
 // statements, exchange exports). Known formats are parsed locally; only an
-// unrecognised file goes to Gemini, and only when a key is configured. Asset
+// unrecognised file goes to OpenAI, and only when a key is configured. Asset
 // matching, duplicate check and Yahoo lookup happen here, so no model ever sees
 // the ledger. Server-side only.
 import { z } from 'zod';
 import { parseCsv, parseTradeConfirmation } from './import-parsers';
-import { AI_ENABLED, AI_MODEL, GEMINI_KEY } from './config';
+import { AI_ENABLED } from './config';
+import { askAi } from './openai';
 import { searchMarketAssets } from './asset-search';
 import { cryptoYahooSymbol } from './prices';
 import type { FinanceAsset, FinanceTransaction } from './types';
 
-const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 export const IMPORT_MAX_BYTES = 4 * 1024 * 1024; // stays under Vercel's 4.5 MB body limit
 
 const Trade = z.object({
@@ -70,15 +70,28 @@ const PROMPT = [
   '- tax: einbehaltene Steuern (0 wenn keine)',
   '- currency: ISO-Code der Beträge, z. B. "EUR" oder "USD"',
   'Zahlen als JSON-Zahlen mit Punkt als Dezimaltrennzeichen. Erfinde nichts; fehlt ein Wert, setze null.',
-  'Antworte ausschließlich als JSON-Objekt {"trades":[...]}. Keine Transaktionen gefunden: {"trades":[]}.',
+  'Keine Transaktionen gefunden: leere Liste.',
 ].join('\n');
+
+const NUMBER = { type: ['number', 'null'] };
+const TEXT = { type: ['string', 'null'] };
+const TRADE_FIELDS = {
+  type: { type: 'string', enum: ['buy', 'sell', 'transfer_in', 'transfer_out'] },
+  datetime: { type: 'string' }, name: { type: 'string' }, isin: TEXT, symbol: TEXT,
+  cls: { type: 'string', enum: ['stocks', 'etf', 'crypto'] },
+  shares: { type: 'number' }, price: NUMBER, amount: NUMBER, fee: NUMBER, tax: NUMBER, currency: TEXT,
+};
+const TRADES_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['trades'],
+  properties: { trades: { type: 'array', items: { type: 'object', additionalProperties: false, required: Object.keys(TRADE_FIELDS), properties: TRADE_FIELDS } } },
+};
 
 export async function readTrades(file: { name: string; type: string; bytes: Buffer }): Promise<{ trades: Trade[]; via: 'local' | 'ai' }> {
   const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
   const local = isPdf ? parseTradeConfirmation(await pdfText(file.bytes)) : parseCsv(file.bytes.toString('utf8'));
   const valid = local.flatMap((item) => { const r = Trade.safeParse(item); return r.success ? [r.data] : []; });
   if (valid.length) return { trades: valid, via: 'local' };
-  if (!AI_ENABLED) throw new Error('Format nicht erkannt. Unterstützt sind Kaufbestätigungen mit „Order details“ (PDF) und CSV-Exporte mit Spalten für Datum, Art und Stückzahl.');
+  if (!AI_ENABLED) throw new Error('Format nicht erkannt, und für die KI-Erkennung fehlt der OpenAI-Key (OPENAI_API_KEY). Ohne KI liest die App Kaufbestätigungen mit „Order details“ (PDF) und CSV-Exporte mit Spalten für Datum, Art und Stückzahl.');
   return { trades: await readWithAi(file, isPdf), via: 'ai' };
 }
 
@@ -90,27 +103,14 @@ async function pdfText(bytes: Buffer): Promise<string> {
   } catch { return ''; }
 }
 
-async function readWithAi(file: { name: string; bytes: Buffer }, isPdf: boolean): Promise<Trade[]> {
-  const part = isPdf
-    ? { inline_data: { mime_type: 'application/pdf', data: file.bytes.toString('base64') } }
-    : { text: `Datei ${file.name}:\n${file.bytes.toString('utf8').slice(0, 400_000)}` };
-  const response = await fetch(`${GEMINI_BASE}/${AI_MODEL}:generateContent`, {
-    method: 'POST',
-    headers: { 'x-goog-api-key': GEMINI_KEY, 'content-type': 'application/json' },
-    cache: 'no-store',
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: PROMPT }] },
-      contents: [{ role: 'user', parts: [part] }],
-      generationConfig: { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 16384 },
-    }),
+async function readWithAi(file: { bytes: Buffer }, isPdf: boolean): Promise<Trade[]> {
+  const parsed = await askAi({
+    instructions: PROMPT,
+    input: [isPdf
+      ? { type: 'input_file', filename: 'abrechnung.pdf', file_data: `data:application/pdf;base64,${file.bytes.toString('base64')}` }
+      : { type: 'input_text', text: `CSV-Datei:\n${file.bytes.toString('utf8').slice(0, 400_000)}` }],
+    schemaName: 'trades', schema: TRADES_SCHEMA, maxOutputTokens: 32_000,
   });
-  if (response.status === 402 || response.status === 429) throw new Error('Format nicht lokal erkannt, und die KI-Erkennung ist gerade nicht verfügbar (Gemini-Kontingent aufgebraucht).');
-  if (!response.ok) throw new Error(`Die Datei konnte nicht gelesen werden (Gemini ${response.status}).`);
-  const json = await response.json();
-  const text: string = (json?.candidates?.[0]?.content?.parts || []).map((p: { text?: string }) => p?.text || '').join('');
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  let parsed: unknown;
-  try { parsed = JSON.parse((fenced ? fenced[1] : text).trim()); } catch { throw new Error('Die Antwort beim Auslesen war unvollständig. Bitte erneut versuchen.'); }
   const list = Array.isArray((parsed as { trades?: unknown })?.trades) ? (parsed as { trades: unknown[] }).trades : [];
   return list.flatMap((item) => {
     const result = Trade.safeParse(item);

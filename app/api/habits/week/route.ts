@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { setWeeklyValuesAcrossWeek, WEEKLY_CHECKBOX_KEYS, type WeeklyValues } from '@/lib/habitsStore';
+import { WEEKLY_CHECKBOX_KEYS, type WeeklyValues } from '@/lib/habitsStore';
+import { saveWeek } from '@/lib/habitActions';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -20,8 +21,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: 'no_values' }, { status: 400 });
     }
 
-    const dates = await setWeeklyValuesAcrossWeek(body.date, values);
-    return NextResponse.json({ ok: true, dates });
+    const { dates, xp, xpError } = await saveWeek(body.date, values);
+    return NextResponse.json({ ok: true, dates, xp, xpError });
   } catch (e: any) {
     return NextResponse.json(
       { ok: false, error: e?.body?.message || e?.message || String(e) },

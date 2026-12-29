@@ -232,6 +232,51 @@ export function isVacationDay(day?: { vacation?: boolean } | null): boolean {
   return !!day?.vacation;
 }
 
+/**
+ * How much of the daily habits got done over `days`. The app, the API and the
+ * connector all read their rate from here, so they cannot disagree.
+ *
+ * Counted are finished days on which the habit existed. Left out are vacation,
+ * the future, the day in progress (a habit still open at noon is not a missed
+ * one) and everything before `firstDay`, the first day anything was tracked.
+ * A finished day without an entry counts as not done.
+ */
+export function habitTotals(
+  days: string[],
+  byDate: ReadonlyMap<string, Omit<HabitDayRow, "date">>,
+  today: string,
+  firstDay = "",
+): { done: number; possible: number; days: number; perfect: number } {
+  const total = { done: 0, possible: 0, days: 0, perfect: 0 };
+  for (const date of days) {
+    const row = byDate.get(date);
+    if (date > today || date < firstDay || isVacationDay(row)) continue;
+    // A day that is already complete may be celebrated before it ends.
+    if (row && isBestDay(row.habits, date)) total.perfect++;
+    if (date === today) continue;
+    const habits = dailyHabitsOn(date);
+    total.days++;
+    total.possible += habits.length;
+    total.done += habits.filter((habit) => !!row?.habits?.[habit.key]).length;
+  }
+  return total;
+}
+
+/** The days one daily habit is measured against. Today joins once it is ticked. */
+export function countedDays(
+  habit: HabitDef,
+  days: string[],
+  byDate: ReadonlyMap<string, Omit<HabitDayRow, "date">>,
+  today: string,
+  firstDay = "",
+): string[] {
+  return days.filter((date) => {
+    const row = byDate.get(date);
+    if (date > today || date < firstDay || (habit.since && date < habit.since) || isVacationDay(row)) return false;
+    return date < today || !!row?.habits?.[habit.key];
+  });
+}
+
 export function computeStreak(
   habitKey: string,
   days: HabitDayRow[],
@@ -300,6 +345,14 @@ export function weeklyCounterField(habit: HabitDef): "gymWeek" | "saunaWeek" | n
   if (habit.notionField === "Gym_Week") return "gymWeek";
   if (habit.notionField === "Sauna_Week") return "saunaWeek";
   return null;
+}
+
+/** Value of a weekly habit within the given days of one week: the counter, or 1/0 for a checkbox. */
+export function weeklyValue(habit: HabitDef, days: WeeklyDayData[]): number {
+  const field = weeklyCounterField(habit);
+  return field
+    ? Math.max(0, ...days.map((day) => Number(day[field]) || 0))
+    : days.some((day) => !!day.habits?.[habit.key]) ? 1 : 0;
 }
 
 /** ISO-8601 week key, e.g. "2026-W33". The ISO year can differ from the calendar year. */

@@ -1,13 +1,15 @@
 // Net-worth aggregation backed entirely by Supabase. Market prices are fetched
 // independently (Yahoo Finance, CoinGecko, Metals.dev) and cached in Supabase.
 import { appToday } from '@/lib/date';
-import { AI_ENABLED, METALS_ENABLED } from './config';
+import { METALS_ENABLED } from './config';
 import { listCrypto, listMetals, listCash, getSavingsPlan, listGoals, getIncome } from './store';
-import { cryptoYahooSymbol, getCryptoPrices, getMetalPrices, getYahooQuotes, metalUnitPriceEur } from './prices';
+import { fxHistory, getCryptoPrices, getMetalPrices, getYahooQuotes, metalUnitPriceEur } from './prices';
 import { getPortfolioMeta, listAssets, listTransactions, listValueHistory } from './portfolio';
+import { fillQuoteSymbols, quoteSymbol } from './trade';
+import { chargesOutsideGains, timeWeightedReturn, xirr } from './returns';
 import { readBridge } from './bridge';
 import type {
-  AllocationSlice, AssetClass, Cashflow, FinanceActivity, FinanceAsset, FinanceSummary, Position,
+  AllocationSlice, AssetClass, Cashflow, FinanceActivity, FinanceAsset, FinanceSummary, FinanceTransaction, Position,
   ReturnsSummary, SavingsPlanStats, TopMover,
 } from './types';
 
@@ -32,15 +34,21 @@ export async function buildSummary(): Promise<FinanceSummary> {
     return { name: asset.name, shares, symbol: asset.symbol };
   }).filter((asset) => asset.shares > 0.000001);
   const activeAssets = assets.filter((asset) => asset.active && !asset.importedDummy && (asset.cls === 'cash' || asset.shares > 0));
-  const quoteSymbol = (asset: FinanceAsset) => asset.yahooSymbol || asset.metalYahooSymbol
-    || (asset.cls === 'crypto' && asset.symbol ? cryptoYahooSymbol(asset.symbol) : undefined);
+  await fillQuoteSymbols(activeAssets);
   const quotedAssets = activeAssets.filter((asset) => quoteSymbol(asset));
   const stockQuotes = await getYahooQuotes(quotedAssets.map((asset) => quoteSymbol(asset)!));
   // CoinGecko only for coins Yahoo could not price.
   const cryptoAssets = activeAssets.filter((asset) => asset.coinId && !stockQuotes.quotes[quoteSymbol(asset) || '']);
   const cryptoQuotes = await getCryptoPrices(cryptoAssets.map((asset) => asset.coinId!));
-  stale = stockQuotes.stale && quotedAssets.some((asset) => !stockQuotes.quotes[quoteSymbol(asset)!]) || cryptoQuotes.stale;
-  const pricesAsOf = Math.min(stockQuotes.fetchedAt || Date.now(), cryptoAssets.length ? cryptoQuotes.fetchedAt || Date.now() : Date.now());
+  // Names, so nobody has to guess which value is the old one.
+  const stalePrices = quotedAssets.filter((asset) => {
+    const symbol = quoteSymbol(asset)!;
+    if (stockQuotes.quotes[symbol]) return stockQuotes.staleIds.includes(symbol);
+    return !(asset.coinId && cryptoQuotes.prices[asset.coinId] != null && !cryptoQuotes.stale);
+  }).map((asset) => asset.name);
+  stale = stalePrices.length > 0 || cryptoQuotes.stale;
+  const priceTimes = [stockQuotes.fetchedAt, cryptoAssets.length ? cryptoQuotes.fetchedAt : 0].filter((at) => at > 0);
+  const pricesAsOf = quotedAssets.length + cryptoAssets.length && priceTimes.length ? Math.min(...priceTimes) : undefined;
 
   let previousValue = 0;
   let comparableCurrentValue = 0;
@@ -50,7 +58,7 @@ export async function buildSummary(): Promise<FinanceSummary> {
     const cryptoPrice = asset.coinId ? cryptoQuotes.prices[asset.coinId] : undefined;
     const quoteMultiplier = asset.quoteMultiplier ?? 1;
     const price = asset.cls === 'cash' ? 1 : yahoo?.priceEur != null
-      ? yahoo.priceEur * quoteMultiplier : cryptoPrice ?? asset.importedPriceEur ?? 0;
+      ? yahoo.priceEur * quoteMultiplier : cryptoPrice ?? lastKnownPrice(asset, transactions);
     const value = price * asset.shares;
     const cost = asset.costEur || 0;
     if (yahoo?.previousCloseEur != null) {
@@ -120,11 +128,13 @@ export async function buildSummary(): Promise<FinanceSummary> {
     .sort((a, b) => (a.gainEur || 0) - (b.gainEur || 0)).slice(0, 5)
     .map((position) => ({ name: position.name, cls: position.cls, gainEur: position.gainEur || 0, returnPct: position.gainPct || 0 }));
 
+  const usdRateOn = await usdRates(transactions);
   const activities: FinanceActivity[] = transactions.map((tx) => ({
     id: tx.id, assetId: tx.assetId, type: tx.type, datetime: tx.datetime, name: tx.name,
     identifier: tx.identifier, shares: tx.shares, price: tx.price, amount: tx.amount,
     tax: tx.tax, fee: tx.fee, realizedGainNet: tx.realizedGainNet,
     currency: tx.currency, priceOriginal: tx.priceOriginal, amountOriginal: tx.amountOriginal, fxRate: tx.fxRate,
+    usdRate: isEurTrade(tx) ? usdRateOn(tx.datetime) : undefined,
   }));
   const capital = {
     deposits: sumType(activities, 'deposit'), withdrawals: sumType(activities, 'withdrawal'),
@@ -138,15 +148,6 @@ export async function buildSummary(): Promise<FinanceSummary> {
   const taxes = activities.reduce((sum, activity) => sum + (activity.tax || 0), 0);
   const invested = positions.reduce((sum, position) => sum + (position.costEur || 0), 0);
   const unrealizedNet = positions.reduce((sum, position) => sum + (position.gainEur || 0), 0);
-  const returns: ReturnsSummary | null = assets.length ? {
-    portfolioValue: netWorthEur, invested,
-    // Only the ledger has cash flows, so manual holdings must not count as its result.
-    xirr: calculateXirr(activities, positions.reduce((sum, p) => sum + (p.source === 'portfolio' ? p.valueEur : 0), 0)),
-    ttwror: typeof meta?.returns?.ttwror === 'number' ? meta.returns.ttwror : null,
-    realizedNet, unrealizedNet, totalNet: realizedNet + unrealizedNet,
-    dividendsNet, interest, fees, taxes,
-    netSum: realizedNet + dividendsNet + interest - fees - taxes,
-  } : null;
 
   let savingsPlan: SavingsPlanStats | null = null;
   if (plan && plan.monthlyEur > 0) {
@@ -178,6 +179,25 @@ export async function buildSummary(): Promise<FinanceSummary> {
     history.push({ date: appToday(), value: netWorthEur, invested });
   }
 
+  // Cash earns through deposits, not purchases, so it stays out of the IZF on
+  // both sides. Manual holdings have no ledger and therefore no cash flows.
+  const cashIds = new Set(assets.filter((asset) => asset.cls === 'cash').map((asset) => asset.id));
+  const invisible = new Set(assets.filter((asset) => asset.importedDummy).map((asset) => asset.id));
+  const tradeFlows = activities.filter((activity) => activity.assetId
+    ? !cashIds.has(activity.assetId) && !invisible.has(activity.assetId)
+    : activity.type !== 'interest');
+  const tradedValue = positions.reduce((sum, p) => sum + (p.source === 'portfolio' && p.cls !== 'cash' ? p.valueEur : 0), 0);
+  const chained = timeWeightedReturn(history, activities, historyCutoverDate);
+  const returns: ReturnsSummary | null = assets.length ? {
+    portfolioValue: netWorthEur, invested,
+    xirr: xirr(tradeFlows, tradedValue),
+    ttwror: chained == null ? null : chained * 100,
+    ttwrorSince: chained == null ? null : history[0].date,
+    realizedNet, unrealizedNet, totalNet: realizedNet + unrealizedNet,
+    dividendsNet, interest, fees, taxes,
+    netSum: realizedNet + dividendsNet + interest - chargesOutsideGains(activities),
+  } : null;
+
   return {
     netWorthEur,
     unresolvedHoldings,
@@ -186,32 +206,37 @@ export async function buildSummary(): Promise<FinanceSummary> {
     historyCutoverDate,
     valuationReconciled: !!meta?.valuationReconciledAt,
     allocation, positions, returns, capital, activities,
-    topMovers: { winners, losers }, valueSeries: history, savingsPlan, cashflow, goals, stale, pricesAsOf,
+    topMovers: { winners, losers }, valueSeries: history, savingsPlan, cashflow, goals, stale, stalePrices, pricesAsOf,
     portfolioReady: assets.length > 0,
-    sources: { database: assets.length > 0, yahoo: quotedAssets.length > 0, metals: METALS_ENABLED || activeAssets.some((asset) => asset.cls === 'metals' && !!(asset.yahooSymbol || asset.metalYahooSymbol)), coingecko: true, bridge: !!bridge, ai: AI_ENABLED },
+    sources: { database: assets.length > 0, yahoo: quotedAssets.length > 0, metals: METALS_ENABLED || activeAssets.some((asset) => asset.cls === 'metals' && !!(asset.yahooSymbol || asset.metalYahooSymbol)), coingecko: true, bridge: !!bridge },
   };
+}
+
+function isEurTrade(tx: FinanceTransaction) {
+  return !!tx.datetime && (!tx.currency || tx.currency === 'EUR') && ['buy', 'sell', 'dividend', 'transfer_in', 'transfer_out'].includes(tx.type);
+}
+
+// Without a quote: the price from the migration, unless the asset was traded
+// since, then that trade's price is the newer one.
+function lastKnownPrice(asset: FinanceAsset, transactions: FinanceTransaction[]): number {
+  const latest = transactions.find((tx) => tx.assetId === asset.id && (tx.type === 'buy' || tx.type === 'sell') && Number(tx.price) > 0);
+  if (latest && Date.parse(latest.datetime) > (asset.createdAt || 0)) return Number(latest.price);
+  return asset.importedPriceEur ?? (Number(latest?.price) || 0);
+}
+
+// Every trade is shown in euros and dollars. One FX series covers all of them;
+// without it the dollar value is simply left out.
+async function usdRates(transactions: FinanceTransaction[]): Promise<(datetime: string) => number | undefined> {
+  const days = transactions.filter(isEurTrade).map((tx) => tx.datetime.slice(0, 10)).sort();
+  if (!days.length) return () => undefined;
+  const start = Date.parse(`${days[0]}T00:00:00Z`) / 1000 - 7 * 86400;
+  const end = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`) / 1000 + 86400;
+  const rates = await fxHistory('EUR', 'USD', `period1=${start}&period2=${end}&interval=1d`).catch(() => []);
+  return (datetime) => rates.findLast(([date]) => date <= datetime.slice(0, 10))?.[1];
 }
 
 function sumType(activities: FinanceActivity[], type: FinanceActivity['type']) {
   return activities.filter((activity) => activity.type === type).reduce((sum, activity) => sum + Math.abs(activity.amount || 0), 0);
-}
-
-function calculateXirr(activities: FinanceActivity[], terminalValue: number): number | null {
-  const flows = activities
-    .filter((activity) => ['buy', 'sell', 'dividend', 'interest'].includes(activity.type) && activity.datetime)
-    .map((activity) => ({ date: new Date(activity.datetime).getTime(), amount: activity.type === 'buy' ? -Math.abs(activity.amount) : Math.abs(activity.amount) }));
-  if (!flows.length || terminalValue <= 0) return null;
-  flows.push({ date: Date.now(), amount: terminalValue });
-  flows.sort((a, b) => a.date - b.date);
-  const first = flows[0].date;
-  const npv = (rate: number) => flows.reduce((sum, flow) => sum + flow.amount / Math.pow(1 + rate, (flow.date - first) / 31_557_600_000), 0);
-  let low = -0.9999, high = 10;
-  if (npv(low) * npv(high) > 0) return null;
-  for (let i = 0; i < 100; i++) {
-    const mid = (low + high) / 2;
-    if (npv(low) * npv(mid) <= 0) high = mid; else low = mid;
-  }
-  return ((low + high) / 2) * 100;
 }
 
 function projectSavingsPlan(currentValue: number, monthly: number) {

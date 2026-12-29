@@ -6,15 +6,15 @@
 // and guarded on its own, so a dead WHOOP token costs the briefing its health
 // block and nothing else.
 import { appToday } from '@/lib/date';
-import type { Warnings } from '../envelope';
+import type { SourceStatus, Warnings } from '../envelope';
 import { type DateRange, shiftDays } from '../range';
 import { compact, de, formatEur, germanDate, sentences } from '../format';
+import { buildAgenda } from './agenda';
 import { buildHealth } from './health';
 import { buildHabits } from './habits';
 import { buildGoals } from './goals';
 import { buildSubscriptions } from './subscriptions';
 import { buildFinance } from './finance';
-import { buildPassage } from './passage';
 import { buildXP } from './xp';
 import { buildReflections } from './reflections';
 
@@ -39,7 +39,8 @@ export async function buildDailyBrief(
   const yesterday = shiftDays(range.date, -1);
   const journalRange: DateRange = { ...range, from: yesterday, to: range.date, days: 2 };
 
-  const [health, habits, goals, subscriptions, finance, passage, xp, reflections] = await Promise.all([
+  const [agenda, health, habits, goals, subscriptions, finance, xp, reflections] = await Promise.all([
+    warn.guard('brief.tasks', () => buildAgenda(range.date, warn), null),
     warn.guard('brief.health', () => buildHealth(window, warn, { includeBlood: false }), null),
     warn.guard('brief.habits', () => buildHabits(window, warn), null),
     warn.guard('brief.goals', () => buildGoals(range, warn), null),
@@ -47,7 +48,6 @@ export async function buildDailyBrief(
     opts.includeFinance === false
       ? Promise.resolve(null)
       : warn.guard('brief.finance', () => buildFinance(warn, { activityLimit: 0 }), null),
-    warn.guard('brief.passage', () => buildPassage(range, warn), null),
     warn.guard('brief.xp', () => buildXP(warn), null),
     warn.guard('brief.journal', () => buildReflections(journalRange, warn, { limit: 3 }), null),
   ]);
@@ -57,14 +57,32 @@ export async function buildDailyBrief(
   const g = goals as any;
   const s = subscriptions as any;
   const f = finance as any;
-  const p = passage as any;
   const x = xp as any;
   const r = reflections as any;
+
+  // "Nothing there" and "could not be read" look the same in a block that is
+  // missing, so every source states which of the two it is.
+  const status = (block: unknown, prefix: string, empty: boolean): SourceStatus =>
+    !block || warn.failed(`brief.${prefix}`) ? 'unavailable' : warn.failed(`${prefix}.`) && empty ? 'unavailable' : empty ? 'empty' : 'ok';
+  const sources = {
+    tasks: agenda?.status ?? 'unavailable',
+    calendar: agenda?.calendar_status ?? 'unavailable',
+    health: h?.status ?? 'unavailable',
+    habits: status(hb, 'habits', !hb?.day?.tracked),
+    goals: status(g, 'goals', !g?.counts?.total && !g?.pinned?.length),
+    subscriptions: s?.status ?? 'unavailable',
+    ...(opts.includeFinance === false ? {} : { finance: status(f, 'finance', f?.net_worth_eur == null) }),
+    xp: x?.status ?? 'unavailable',
+    journal: status(r, 'reflections', !r?.daily_journal?.length && !r?.entries?.length),
+  } satisfies Record<string, SourceStatus>;
 
   const brief = compact({
     date: range.date,
     weekday: germanDate(range.date),
     is_today: range.date === appToday(),
+    sources,
+
+    tasks: agenda ?? undefined,
 
     health: h ? compact({
       recovery_pct: h.snapshot?.recovery_pct,
@@ -75,9 +93,12 @@ export async function buildDailyBrief(
       sleep_performance_pct: h.snapshot?.sleep?.performance_pct,
       strain: h.snapshot?.strain,
       data_date: h.snapshot?.date,
+      measured_on: h.snapshot?.measured_on,
+      strain_is_partial: h.snapshot?.strain_is_partial,
       data_available: h.data_available,
       vs_yesterday: h.comparison?.vs_yesterday,
       vs_7day_average: h.comparison?.vs_7day_average,
+      vs_usual: h.comparison?.vs_usual,
       summary: h.summary,
     }) : undefined,
 
@@ -129,13 +150,6 @@ export async function buildDailyBrief(
       summary: f.summary,
     }) : undefined,
 
-    passage: p?.available ? compact({
-      chapter: p.chapter,
-      read_minutes: p.read_minutes,
-      read: p.read,
-      text_de: p.text_de,
-    }) : undefined,
-
     xp: x?.available ? compact({
       level: x.level,
       total_xp: x.total_xp,
@@ -155,18 +169,18 @@ export async function buildDailyBrief(
     ...brief,
     summary: sentences(
       `Briefing für ${germanDate(range.date)}.`,
+      agenda?.summary,
       h?.snapshot
         ? `Körper: Recovery ${de(h.snapshot.recovery_pct, 0)} %${h.snapshot.recovery_zone ? ` (${h.snapshot.recovery_zone})` : ''}, Schlaf ${de(h.snapshot.sleep?.hours)} h, Ruhepuls ${de(h.snapshot.resting_hr_bpm, 0)} bpm.`
-        : 'Körper: keine aktuellen WHOOP-Daten.',
+        : `Körper: ${h?.summary ? h.summary.split('. ')[0].replace(/\.$/, '') : 'die WHOOP-Daten konnten nicht gelesen werden'}.`,
       hb?.day
-        ? `Gewohnheiten: ${hb.day.habits_done ?? 0} von ${hb.day.habits_expected ?? 0} erledigt${hb.day.missing?.length ? `, offen: ${hb.day.missing.join(', ')}` : ''}.`
+        ? hb.day.vacation ? 'Gewohnheiten: Urlaub, heute wird nichts erwartet.' : `Gewohnheiten: ${hb.day.habits_done ?? 0} von ${hb.day.habits_expected ?? 0} erledigt${hb.day.missing?.length ? `, offen: ${hb.day.missing.join(', ')}` : ''}.`
         : '',
       g?.counts?.open ? `Ziele: ${g.counts.open} offen in ${g.month}.` : '',
       s?.upcoming?.length
         ? `Abbuchungen in den nächsten ${BRIEF_HORIZON_DAYS} Tagen: ${s.upcoming.map((u: any) => `${u.service} ${formatEur(u.amount_eur)} am ${u.due_date}`).join(', ')}.`
-        : `Keine Abbuchung in den nächsten ${BRIEF_HORIZON_DAYS} Tagen.`,
+        : s?.available ? `Keine Abbuchung in den nächsten ${BRIEF_HORIZON_DAYS} Tagen.` : s?.summary ?? 'Die Abonnements konnten nicht gelesen werden.',
       f?.net_worth_eur != null ? `Nettovermögen ${formatEur(f.net_worth_eur)}.` : '',
-      p?.available ? `Tagespassage: ${p.chapter} (${p.read_minutes} Min.)${p.read ? ', bereits gelesen' : ''}.` : '',
     ),
   };
 }

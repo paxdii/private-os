@@ -5,8 +5,6 @@ export const dynamic = 'force-dynamic';
 
 const ALLOWED = new Set(['en', 'de']);
 
-// Both helpers live in lib/translate.ts so scripts/build-passages.mjs can reuse
-// them at build time instead of duplicating this endpoint's logic.
 import { googleTranslate, myMemoryTranslate } from '@/lib/translate';
 
 export async function POST(req: NextRequest) {

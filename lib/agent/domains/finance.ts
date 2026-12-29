@@ -10,7 +10,7 @@
 import { buildSummary } from '@/lib/finance/networth';
 import type { FinanceSummary } from '@/lib/finance/types';
 import { appToday } from '@/lib/date';
-import type { Warnings } from '../envelope';
+import { viennaTimestamp, type Warnings } from '../envelope';
 import { CURRENCY, compact, de, formatEur, fractionToPct, ratioPct, round, sentences } from '../format';
 
 const CLASS_LABELS: Record<string, string> = {
@@ -30,7 +30,14 @@ export async function buildFinance(warn: Warnings, opts: { activityLimit?: numbe
     });
   }
 
-  if (s.stale) warn.add('finance.prices', 'Preise stammen aus dem Cache (externe Kursquelle nicht erreichbar).');
+  if (s.stale) {
+    warn.add('finance.prices', s.stalePrices?.length
+      ? `Ohne aktuellen Kurs, bewertet mit dem letzten bekannten: ${s.stalePrices.join(', ')}.`
+      : 'Preise stammen aus dem Cache (externe Kursquelle nicht erreichbar).');
+  }
+  if (s.unresolvedHoldings?.length) {
+    warn.add('finance.positions', `Nicht im Gesamtwert enthalten, weil kein Kurs hinterlegt ist: ${s.unresolvedHoldings.map((h) => h.name).join(', ')}.`);
+  }
   if (!s.portfolioReady) warn.add('finance.portfolio', 'In Supabase ist noch kein Portfolio angelegt.');
 
   const activityLimit = opts.activityLimit ?? ACTIVITY_LIMIT;
@@ -78,6 +85,7 @@ export async function buildFinance(warn: Warnings, opts: { activityLimit?: numbe
       invested_eur: round(r.invested, 2),
       xirr_pct: round(r.xirr, 2),
       ttwror_pct: round(r.ttwror, 2),
+      ttwror_since: r.ttwrorSince ?? undefined,
       realized_net_eur: round(r.realizedNet, 2),
       unrealized_net_eur: round(r.unrealizedNet, 2),
       total_net_eur: round(r.totalNet, 2),
@@ -85,6 +93,10 @@ export async function buildFinance(warn: Warnings, opts: { activityLimit?: numbe
       interest_eur: round(r.interest, 2),
       fees_eur: round(r.fees, 2),
       taxes_eur: round(r.taxes, 2),
+      // The two result lines of the Finanzen page: realised gains, dividends and
+      // interest after all charges, and the same plus unrealised gains.
+      realized_result_eur: round(r.netSum, 2),
+      total_result_eur: round(r.netSum + r.unrealizedNet, 2),
     }) : undefined,
 
     capital_flows: s.capital ? compact({
@@ -115,10 +127,12 @@ export async function buildFinance(warn: Warnings, opts: { activityLimit?: numbe
 
     cashflow: compact({
       month: s.cashflow.month,
-      income_eur: round(s.cashflow.income, 2),
+      // Unknown is not zero: without an entry the field is left out.
+      income_eur: s.cashflow.incomeSource === 'none' ? undefined : round(s.cashflow.income, 2),
       income_source: s.cashflow.incomeSource === 'bridge' ? 'Firmen-Dashboard' : s.cashflow.incomeSource === 'manual' ? 'manuell' : 'unbekannt',
       invested_eur: round(s.cashflow.invested, 2),
       savings_rate_pct: fractionToPct(s.cashflow.savingsRate),
+      savings_rate_basis: s.cashflow.savingsRate != null ? 'geplanter Sparplan geteilt durch Einkommen, nicht das tatsächlich Investierte' : undefined,
       distributable_eur: round(s.cashflow.distributable, 2),
       tax_reserve_pct: s.cashflow.taxReservePct != null ? round(s.cashflow.taxReservePct, 1) : undefined,
     }),
@@ -144,13 +158,14 @@ export async function buildFinance(warn: Warnings, opts: { activityLimit?: numbe
       crypto_prices: s.sources.coingecko,
       business_bridge: s.sources.bridge,
       prices_from_cache: s.stale,
+      prices_as_of: s.pricesAsOf ? viennaTimestamp(new Date(s.pricesAsOf)) : undefined,
     },
 
     summary: sentences(
       `Nettovermögen ${formatEur(s.netWorthEur)}, verteilt auf ${s.allocation.length} Anlageklassen (größte: ${s.allocation[0]?.label ?? '–'} mit ${de(fractionToPct(s.allocation[0]?.pct ?? 0))} %).`,
-      r ? `Depot ${formatEur(r.portfolioValue)} bei ${formatEur(r.invested)} investiert, IZF ${de(r.xirr, 2)} %, TTWROR ${de(r.ttwror, 2)} %.` : '',
+      r ? `Depot ${formatEur(r.portfolioValue)} bei ${formatEur(r.invested)} investiert, IZF ${de(r.xirr, 2)} % pro Jahr (ohne Cash)${r.ttwror != null ? `, TTWROR ${de(r.ttwror, 2)} % seit ${r.ttwrorSince}` : ''}.` : '',
       s.cashflow.savingsRate != null
-        ? `Sparquote im ${s.cashflow.month}: ${de(fractionToPct(s.cashflow.savingsRate))} % (${formatEur(s.cashflow.invested)} von ${formatEur(s.cashflow.income)}).`
+        ? `Geplante Sparquote im ${s.cashflow.month}: ${de(fractionToPct(s.cashflow.savingsRate))} % (${formatEur(s.cashflow.invested)} von ${formatEur(s.cashflow.income)}).`
         : '',
       s.topMovers.winners[0] ? `Bester Wert: ${s.topMovers.winners[0].name} (${formatEur(s.topMovers.winners[0].gainEur)}).` : '',
       s.topMovers.losers[0] ? `Schwächster Wert: ${s.topMovers.losers[0].name} (${formatEur(s.topMovers.losers[0].gainEur)}).` : '',

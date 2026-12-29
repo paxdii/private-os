@@ -1,5 +1,5 @@
 // Ziele — monthly and weekly goals from private.goals.
-import { listGoals, listPinnedGoals, type Goal } from '@/lib/goals';
+import { goalPeriodEnd, listGoalsIn, listPinnedGoals, type Goal } from '@/lib/goals';
 import type { Warnings } from '../envelope';
 import type { DateRange } from '../range';
 import { compact, plural, ratioPct, sentences } from '../format';
@@ -7,7 +7,7 @@ import { compact, plural, ratioPct, sentences } from '../format';
 export async function buildGoals(range: DateRange, warn: Warnings, opts: { month?: string } = {}) {
   const month = opts.month ?? range.date.slice(0, 7);
   const [goals, pinned] = await Promise.all([
-    warn.guard<Goal[]>('goals.list', () => listGoals(month), []),
+    warn.guard<Goal[]>('goals.list', () => listGoalsIn(month), []),
     warn.guard<Goal[]>('goals.pinned', () => listPinnedGoals(), []),
   ]);
 
@@ -31,7 +31,7 @@ export async function buildGoals(range: DateRange, warn: Warnings, opts: { month
     summary: sentences(
       goals.length
         ? `Für ${month} ${goals.length === 1 ? 'ist 1 Ziel' : `sind ${goals.length} Ziele`} erfasst: ${done.length} erledigt, ${open.length} offen${abandoned.length ? `, ${abandoned.length} abgebrochen` : ''}.`
-        : `Für ${month} sind keine Ziele erfasst.`,
+        : warn.failed('goals.list') ? 'Die Ziele konnten nicht gelesen werden.' : `Für ${month} sind keine Ziele erfasst.`,
       open.length ? `Offen: ${open.slice(0, 5).map((g) => g.title).join('; ')}${open.length > 5 ? ' …' : ''}.` : '',
       pinned.length ? `${plural(pinned.length, 'Ziel ist', 'Ziele sind')} angepinnt.` : '',
     ),
@@ -46,6 +46,7 @@ function shapeGoal(g: Goal) {
     title: g.title,
     period: g.period === 'week' ? 'Woche' : 'Monat',
     period_start: g.month,
+    period_end: g.month ? goalPeriodEnd(g) : undefined,
     category: g.category,
     status: g.status,
     pinned: g.pinned,

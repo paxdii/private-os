@@ -22,6 +22,9 @@ function base({ size = 16, ...props }: IconProps) {
 export function IconWarning(p: IconProps) {
   return (<svg {...base(p)}><path d="M10.3 3.8 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.8a2 2 0 0 0-3.4 0Z" /><path d="M12 9v4" /><path d="M12 17h.01" /></svg>);
 }
+export function IconFlame(p: IconProps) {
+  return (<svg {...base(p)}><path d="M12 3c.5 3.400 5.500 5.400 5.500 10.500a5.500 5.500 0 0 1-11 0c0-1.900.9-3.200 1.900-4.200.2 1.500.9 2.400 1.900 2.700C10 9 10.500 5.500 12 3Z" /></svg>);
+}
 export function IconPin(p: IconProps) {
   return (<svg {...base(p)}><path d="M12 17v5" /><path d="M9 10.8V4h6v6.8c0 .5.2 1 .6 1.4l1.9 2A1 1 0 0 1 16.8 16H7.2a1 1 0 0 1-.7-1.8l1.9-2c.4-.4.6-.9.6-1.4Z" /></svg>);
 }

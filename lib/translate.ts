@@ -1,5 +1,4 @@
-// Machine translation, extracted from app/api/translate/route.ts so the passage
-// build script can reuse it instead of duplicating the endpoint logic.
+// Machine translation for app/api/translate/route.ts.
 //
 // Google's public translate endpoint (no API key). Real machine translation, far
 // more accurate than MyMemory — which returns crowd-sourced "translation memory"

@@ -141,7 +141,7 @@ Erstelle unter [notion.so/my-integrations](https://www.notion.so/my-integrations
 
 ## Optional: KI
 
-- **KI-Einblicke im Finanz-Tab:** Erstelle einen Key in [Google AI Studio](https://aistudio.google.com) und trage ihn als `GEMINI_API_KEY` ein.
+- **Abrechnungen per KI auslesen:** Erstelle einen Key auf [platform.openai.com](https://platform.openai.com/api-keys) und trage ihn als `OPENAI_API_KEY` ein. Die Nutzung kostet Guthaben im OpenAI-Konto, ein ChatGPT-Abo zählt dafür nicht.
 - **Claude oder ChatGPT verbinden:** siehe [MCP_SERVER.md](MCP_SERVER.md).
 
 ## Anpassen
@@ -150,10 +150,9 @@ Diese Dinge sind im Code festgelegt. Am einfachsten bittest du Claude Code darum
 
 | Was | Wo |
 |---|---|
-| Gewohnheiten | `lib/habits.ts`, Beschriftungen auch in `lib/notion.ts`, `components/XPBar.tsx`, `components/HabitIcon.tsx` |
+| Gewohnheiten | `lib/habits.ts`, die Symbole dazu in `components/HabitIcon.tsx` |
 | Morgenroutine | `components/MorningRoutine.tsx` |
-| Tagestext | `lib/passages/`, nur Texte verwenden, die du nutzen darfst |
-| Zeitzone | `APP_TIMEZONE` in `lib/date.ts`, dazu `lib/goals.ts` und `lib/todo/schedule.ts` |
+| Zeitzone | `APP_TIMEZONE` in `lib/date.ts`, dazu `lib/todo/schedule.ts` |
 
 Die Finanzen rechnen in Euro.
 

@@ -109,27 +109,49 @@ export function metalUnitPriceEur(pricePerGram: number, unit: 'g' | 'oz'): numbe
 // imported prices remain the final fallback. Symbols are persisted on assets,
 // which avoids repeated ISIN searches on normal page loads. One failing symbol
 // must not take the others down with it, so each is fetched on its own.
-type QuoteCacheDoc = { source: string; quotes: Record<string, MarketQuote>; fetchedAt: number };
+type QuoteCacheDoc = { source: string; quotes: Record<string, MarketQuote>; fetchedAt: number; tried?: Record<string, number> };
+
+/**
+ * Splits the requested symbols by what the cache can answer. A symbol is due
+ * when its last attempt is older than the TTL, so one that keeps failing is
+ * retried every 20 minutes instead of on every page load.
+ */
+export function quotesDue(ids: string[], cache: QuoteCacheDoc | null, now: number): string[] {
+  return ids.filter((id) => {
+    const last = cache?.tried?.[id] ?? (cache?.quotes?.[id] ? cache.fetchedAt : 0);
+    return now - last >= PRICE_TTL_MS;
+  });
+}
+
+/** Which requested symbols are missing or older than the TTL, and how old the oldest used quote is. */
+export function quoteAge(ids: string[], cache: QuoteCacheDoc | null, now: number) {
+  const at = (id: string) => cache?.quotes?.[id] ? cache.quotes[id].fetchedAt ?? cache.fetchedAt : 0;
+  const known = ids.map(at).filter(Boolean);
+  return {
+    staleIds: ids.filter((id) => now - at(id) >= PRICE_TTL_MS),
+    fetchedAt: known.length ? Math.min(...known) : 0,
+  };
+}
 
 export async function getYahooQuotes(symbols: string[]): Promise<QuoteResult> {
   const ids = [...new Set(symbols.filter(Boolean))];
-  if (!ids.length) return { quotes: {}, stale: false, fetchedAt: Date.now() };
+  if (!ids.length) return { quotes: {}, staleIds: [], fetchedAt: Date.now() };
 
   const source = 'yahoo';
   const snap = await db().collection(FIN_PRICE_CACHE).doc(source).get();
   const cache = snap.exists ? (snap.data() as QuoteCacheDoc) : null;
-  const fresh = cache && Date.now() - cache.fetchedAt < PRICE_TTL_MS;
-  if (fresh && ids.every((id) => cache.quotes?.[id])) {
-    return { quotes: cache.quotes, stale: false, fetchedAt: cache.fetchedAt };
-  }
+  const now = Date.now();
+  const due = quotesDue(ids, cache, now);
+  if (!due.length) return { quotes: cache!.quotes ?? {}, ...quoteAge(ids, cache, now) };
 
-  const settled = await Promise.allSettled(ids.map(fetchYahooChart));
+  const settled = await Promise.allSettled(due.map(fetchYahooChart));
   const raw = settled.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
-  if (!raw.length) return { quotes: cache?.quotes || {}, stale: true, fetchedAt: cache?.fetchedAt || 0 };
   const currencies = [...new Set(raw.map((q) => q.currency).filter((c) => c && c !== 'EUR'))];
   const fx = Object.fromEntries(await Promise.all(currencies.map(async (currency) =>
     [currency, await fxRate(currency, 'EUR').catch(() => null)] as const)));
-  const quotes: Record<string, MarketQuote> = { ...(cache?.quotes || {}) };
+  // Older cache rows carry one timestamp for all quotes; hand it down before it moves on.
+  const quotes: Record<string, MarketQuote> = Object.fromEntries(Object.entries(cache?.quotes || {})
+    .map(([id, quote]) => [id, { ...quote, fetchedAt: quote.fetchedAt ?? cache!.fetchedAt }]));
   for (const quote of raw) {
     const rate = quote.currency === 'EUR' ? 1 : fx[quote.currency];
     if (!rate) continue;
@@ -138,12 +160,13 @@ export async function getYahooQuotes(symbols: string[]): Promise<QuoteResult> {
       previousCloseEur: quote.previousClose == null ? undefined : quote.previousClose * rate,
       currency: quote.currency,
       asOf: quote.asOf,
+      fetchedAt: now,
     };
   }
-  const fetchedAt = Date.now();
-  await db().collection(FIN_PRICE_CACHE).doc(source).set({ source, quotes, fetchedAt }, { merge: true });
-  // A symbol that failed now keeps its last cached quote; only a missing one is stale.
-  return { quotes, stale: ids.some((id) => !quotes[id]), fetchedAt };
+  const tried = { ...Object.fromEntries(Object.keys(quotes).map((id) => [id, cache?.tried?.[id] ?? cache?.fetchedAt ?? now])), ...cache?.tried, ...Object.fromEntries(due.map((id) => [id, now])) };
+  const next: QuoteCacheDoc = { source, quotes, tried, fetchedAt: now };
+  await db().collection(FIN_PRICE_CACHE).doc(source).set(next, { merge: true });
+  return { quotes, ...quoteAge(ids, next, now) };
 }
 
 export type YahooChartQuote = { symbol: string; price: number; previousClose?: number; currency: string; asOf: number };
@@ -186,10 +209,10 @@ export async function fxRate(from: string, to: string): Promise<number> {
   return price;
 }
 
-/** Daily closes of `from`→`to`, keyed by YYYY-MM-DD, for converting a price series. */
-export async function fxHistory(from: string, to: string, range: string, interval: string): Promise<[string, number][]> {
+/** Closes of `from`→`to`, keyed by YYYY-MM-DD, for converting a price series. `query` is Yahoo's range/interval query string. */
+export async function fxHistory(from: string, to: string, query: string): Promise<[string, number][]> {
   if (from === to) return [];
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${from}${to}=X?range=${range}&interval=${interval}`;
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${from}${to}=X?${query}`;
   const res = await fetch(url, { headers: { accept: 'application/json', 'user-agent': 'Mozilla/5.0' }, next: { revalidate: 3600 } });
   if (!res.ok) throw new Error(`Wechselkurs ${from}/${to} nicht verfügbar (HTTP ${res.status})`);
   const result = (await res.json())?.chart?.result?.[0];

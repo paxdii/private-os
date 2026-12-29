@@ -15,7 +15,8 @@ export function PortfolioHero({ summary, view, period, onPeriod }: {
   summary: FinanceSummary; view: PeriodView; period: FinancePeriod; onPeriod: (period: FinancePeriod) => void;
 }) {
   const slices = summary.allocation.filter((slice) => slice.valueEur > 0);
-  const asOf = summary.pricesAsOf ? new Intl.DateTimeFormat('de-AT', { hour: '2-digit', minute: '2-digit' }).format(new Date(summary.pricesAsOf)) : null;
+  const asOf = summary.pricesAsOf ? priceTime(summary.pricesAsOf) : null;
+  const old = summary.stalePrices ?? [];
 
   return (
     <section className="finance-hero">
@@ -63,9 +64,18 @@ export function PortfolioHero({ summary, view, period, onPeriod }: {
       <p className="finance-hero__foot">
         {view.available ? `${formatDate(view.from)} – ${formatDate(view.to)}` : 'Keine Werte in diesem Zeitraum'}
         {asOf && <> · Kurse {summary.stale ? 'teilweise vom' : 'von'} {asOf} Uhr</>}
+        {old.length > 0 && <> · Ohne aktuellen Kurs: {old.slice(0, 3).join(', ')}{old.length > 3 ? ` und ${old.length - 3} weitere` : ''}</>}
       </p>
     </section>
   );
+}
+
+// Older than today: the time alone would read as if it were from this morning.
+function priceTime(at: number) {
+  const date = new Date(at);
+  const time = new Intl.DateTimeFormat('de-AT', { hour: '2-digit', minute: '2-digit' }).format(date);
+  return date.toDateString() === new Date().toDateString()
+    ? time : `${new Intl.DateTimeFormat('de-AT', { day: 'numeric', month: 'short' }).format(date)}, ${time}`;
 }
 
 function formatDate(date: string) {

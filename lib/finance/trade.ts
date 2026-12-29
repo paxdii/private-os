@@ -2,12 +2,13 @@
 // API: one asset search over the ledger and Yahoo, the price on a given day,
 // and booking a trade (creating the asset when it is new). Server-side only.
 import { searchMarketAssets } from './asset-search';
-import { createAsset, createTransaction, listAssets, recalculateAssetFromLedger } from './portfolio';
+import { findMetalAsset, fineGramsOf, metalAsset, type MetalDraft } from './metals';
+import { createAsset, createTransaction, listAssets, recalculateAssetFromLedger, updateAsset } from './portfolio';
 import { cryptoYahooSymbol, fxRateOn } from './prices';
 import type { ActivityType, AssetClass, FinanceAsset, FinanceTransaction } from './types';
 
 export type AssetSuggestion =
-  | { kind: 'existing'; assetId: string; name: string; cls: AssetClass; symbol?: string; identifier: string; held: boolean; shares: number; coinId?: string }
+  | { kind: 'existing'; assetId: string; name: string; cls: AssetClass; symbol?: string; identifier: string; held: boolean; shares: number; coinId?: string; fineGrams?: number }
   | { kind: 'market'; name: string; cls: 'stocks' | 'etf' | 'crypto'; symbol: string; yahooSymbol: string; exchange?: string };
 
 const norm = (value?: string | null) => (value || '').trim().toUpperCase();
@@ -21,6 +22,32 @@ const companyKey = (name: string) => name.toLowerCase()
 /** Yahoo symbol a ledger asset is quoted under (same rule as the net-worth valuation). */
 export function quoteSymbol(asset: Pick<FinanceAsset, 'cls' | 'symbol' | 'yahooSymbol' | 'metalYahooSymbol'>): string | undefined {
   return asset.yahooSymbol || asset.metalYahooSymbol || (asset.cls === 'crypto' && asset.symbol ? cryptoYahooSymbol(asset.symbol) : undefined);
+}
+
+// ISINs Yahoo's search does not know, or only under a minor listing.
+const ISIN_SYMBOLS: Record<string, string> = {};
+
+/** Yahoo symbol of the first listing under an ISIN. Throws when the search is down. */
+export async function symbolForIsin(isin?: string | null): Promise<string | undefined> {
+  const value = norm(isin);
+  if (!/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(value)) return undefined;
+  return ISIN_SYMBOLS[value] || (await searchMarketAssets(value)).find((item) => item.cls !== 'crypto')?.yahooSymbol;
+}
+
+/**
+ * Gives held shares and funds without a quote symbol one, found by ISIN, and
+ * stores it. Positions sold before the migration have none, so buying them
+ * again would otherwise value them at the price of back then.
+ */
+export async function fillQuoteSymbols(assets: FinanceAsset[]): Promise<void> {
+  await Promise.all(assets.filter((asset) => (asset.cls === 'stocks' || asset.cls === 'etf') && !quoteSymbol(asset)).map(async (asset) => {
+    try {
+      const symbol = await symbolForIsin(asset.isin || asset.identifier);
+      if (!symbol) return;
+      asset.yahooSymbol = symbol;
+      await updateAsset(asset.id, { yahooSymbol: symbol });
+    } catch { /* next load tries again */ }
+  }));
 }
 
 /** Quote symbol of a ledger asset, looked up on Yahoo by ISIN or name when the asset has none stored. */
@@ -46,7 +73,7 @@ export async function suggestAssets(query: string, assets?: FinanceAsset[]): Pro
     .filter((asset) => q || asset.active)
     .map((asset) => ({
       kind: 'existing' as const, assetId: asset.id, name: asset.name, cls: asset.cls, symbol: asset.symbol, identifier: asset.identifier,
-      held: asset.active && (asset.cls === 'cash' || asset.shares > 1e-10), shares: asset.shares, coinId: asset.coinId,
+      held: asset.active && (asset.cls === 'cash' || asset.shares > 1e-10), shares: asset.shares, coinId: asset.coinId, fineGrams: fineGramsOf(asset),
     }))
     .sort((a, b) => Number(b.held) - Number(a.held) || a.name.localeCompare(b.name, 'de-AT'));
   if (q.length < 2) return existing.slice(0, 12);
@@ -116,6 +143,7 @@ export async function priceOn(symbol: string, date: string, currency: 'EUR' | 'U
 export type TradeInput = {
   assetId?: string;
   newAsset?: { name: string; cls: 'stocks' | 'etf' | 'crypto'; symbol: string; yahooSymbol: string; isin?: string; currency?: string };
+  newMetal?: MetalDraft; // a coin or bar that is not in the ledger yet
   type: Extract<ActivityType, 'buy' | 'sell' | 'transfer_in' | 'transfer_out' | 'dividend'>;
   datetime: string;
   shares?: number;
@@ -146,6 +174,16 @@ export async function bookTrade(input: TradeInput): Promise<{ transactionId: str
   let asset = input.assetId ? assets.find((item) => item.id === input.assetId) : undefined;
   if (input.assetId && !asset) throw new Error('asset_not_found');
   let createdAsset = false;
+  if (!asset && input.newMetal) {
+    asset = findMetalAsset(assets, input.newMetal);
+    // The dealer's price carries a premium over the metal value, so it is never guessed.
+    if (input.price == null && input.amount == null) throw new Error('price_required');
+    if (!asset) {
+      const id = await createAsset(metalAsset(input.newMetal));
+      asset = { shares: 0, costEur: 0, realizedEur: 0, ...metalAsset(input.newMetal), id } as FinanceAsset;
+      createdAsset = true;
+    }
+  }
   if (!asset) {
     const fresh = input.newAsset;
     if (!fresh) throw new Error('asset_required');
@@ -172,6 +210,7 @@ export async function bookTrade(input: TradeInput): Promise<{ transactionId: str
     if (!(shares! > 0)) throw new Error('positive_shares_required');
     if (price == null && amount != null) price = amount / shares!;
     if (price == null) {
+      if (asset.cls === 'metals') throw new Error('price_required');
       const symbol = await resolveQuoteSymbol(asset);
       if (!symbol) throw new Error('price_required');
       price = (await priceOn(symbol, input.datetime.slice(0, 10), currency)).price;

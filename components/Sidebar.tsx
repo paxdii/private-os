@@ -6,10 +6,10 @@ import { XPBar } from './XPBar';
 // One shared list drives both the desktop rail and the mobile bottom bar.
 // `short` = mobile label; items without it are hidden on mobile (rail only).
 const ITEMS = [
-  { href: '/',          label: 'Today',     short: 'Today',     desc: 'Habits & Reflexion',     icon: 'dashboard' },
+  { href: '/',          label: 'Heute',     short: 'Heute',     desc: 'Aufgaben & Habits', icon: 'dashboard' },
   { href: '/todo',      label: 'Planer',    short: 'Planer',    desc: 'Aufgaben & Tagesplan',   icon: 'todo'      },
-  { href: '/health',    label: 'Health',    short: 'Health',    desc: 'WHOOP & Vitalwerte',     icon: 'heart'     },
-  { href: '/reflexion', label: 'Reflexion', short: 'Reflexion', desc: 'Wochen, Monate & Ziele', icon: 'book'      },
+  { href: '/health',    label: 'Gesundheit', short: 'Gesundheit', desc: 'WHOOP & Vitalwerte',     icon: 'heart'     },
+  { href: '/reflexion', label: 'Reflexion', short: 'Reflexion', desc: 'Wochen & Monate', icon: 'book'      },
   { href: '/finance',   label: 'Finanzen',  short: 'Finanzen',  desc: 'Vermögen & Sparen',      icon: 'wallet'    },
 ] as const;
 
@@ -51,7 +51,7 @@ export function Sidebar() {
       {/* XP + logout dock (desktop only, bottom-left) */}
       <aside className="hidden lg:flex fixed bottom-4 left-4 z-40 flex-col items-start gap-2">
         <div className="bg-elevated shadow-sheet w-12 overflow-hidden rounded-tile p-2 transition-all duration-200 hover:w-[180px] focus-within:w-[180px]">
-          <XPBar compact />
+          <XPBar />
         </div>
         <div className="group relative">
           <button
@@ -61,12 +61,12 @@ export function Sidebar() {
               router.refresh();
             }}
             className="bg-elevated shadow-sheet text-muted grid h-12 w-12 place-items-center rounded-tile transition duration-200 ease-spring hover:bg-raised hover:text-primary active:scale-95"
-            aria-label="Logout"
+            aria-label="Abmelden"
           >
             <Icon name="logout" />
           </button>
           <span className="bg-elevated shadow-sheet-lg pointer-events-none absolute bottom-1/2 left-[calc(100%+10px)] translate-y-1/2 -translate-x-2 whitespace-nowrap rounded-[14px] px-3 py-2 text-[12.5px] font-semibold text-primary opacity-0 transition-all duration-200 group-hover:translate-x-0 group-hover:opacity-100 group-focus-within:translate-x-0 group-focus-within:opacity-100">
-            Logout
+            Abmelden
           </span>
         </div>
       </aside>

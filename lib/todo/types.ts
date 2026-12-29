@@ -24,6 +24,10 @@ export type Task = {
   emoji: string;
   theme: Theme;
   deletedAt?: string | null;
+  /** First planned day of a task that was carried over unfinished. Read-only. */
+  rolledFrom?: string | null;
+  /** When a one-off task was ticked off. Read-only. */
+  completedAt?: string | null;
 };
 
 /** A read-only appointment from a subscribed calendar (Google, iCloud). */

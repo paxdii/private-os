@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getHabitsForDate, getHabitsRange, upsertHabits } from '@/lib/habitsStore';
+import { getHabitsRange } from '@/lib/habitsStore';
+import { dayView, saveDay } from '@/lib/habitActions';
 import type { HabitDay } from '@/lib/notion';
 import { appToday } from '@/lib/date';
 
@@ -32,16 +33,14 @@ export async function GET(req: NextRequest) {
     if (start && end) {
       return NextResponse.json({ days: await getHabitsRange(start, end) });
     }
-    if (date) {
-      return NextResponse.json({ day: await getHabitsForDate(date) });
-    }
-    const today = appToday();
-    return NextResponse.json({ day: await getHabitsForDate(today) });
+    return NextResponse.json(await dayView(date || appToday()));
   } catch (e: any) {
     return NextResponse.json(errPayload(e), { status: 500 });
   }
 }
 
+// Only the fields in the body change, everything else on that day stays. The answer
+// carries the stored day and the XP that came with it.
 export async function POST(req: NextRequest) {
   const missing = envCheck();
   if (missing.length) {
@@ -49,10 +48,11 @@ export async function POST(req: NextRequest) {
   }
   try {
     const body = (await req.json()) as HabitDay;
-    if (!body?.date) return NextResponse.json({ ok: false, error: 'date_required' }, { status: 400 });
-    body.habits = body.habits || {};
-    await upsertHabits(body);
-    return NextResponse.json({ ok: true });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(body?.date || '')) return NextResponse.json({ ok: false, error: 'date_required' }, { status: 400 });
+    const { day, xp, xpError } = await saveDay(body);
+    // The save is done; a hiccup while reading the streaks must not look like a failed save.
+    const view = await dayView(body.date).catch(() => null);
+    return NextResponse.json({ ok: true, xp, xpError, ...(view ?? {}), day });
   } catch (e: any) {
     return NextResponse.json(errPayload(e), { status: 500 });
   }

@@ -1,6 +1,7 @@
 import { agentRoute, agentWriteRoute } from '@/lib/agent/handler';
 import { AgentError } from '@/lib/agent/envelope';
-import { createTask, deleteTask, listTasks, rollOverTasks, TodoError, updateTask } from '@/lib/todo/store';
+import { createTask, deleteTask, findRecentTwin, getTask, listTasks, rollOverTasks, TodoError, updateTask } from '@/lib/todo/store';
+import { isCarried } from '@/lib/todo/agenda';
 import { doneOn, occursOn } from '@/lib/todo/schedule';
 import { appToday } from '@/lib/date';
 
@@ -31,19 +32,46 @@ export const GET = agentRoute(async ({ params }) => {
     if (params.get('inbox') === '1') tasks = tasks.filter(task => !task.date);
     if (params.get('open') === '1') tasks = tasks.filter(task => !task.deletedAt && !doneOn(task, date ?? undefined));
     const open = tasks.filter(task => !task.deletedAt && !doneOn(task, date ?? undefined)).length;
-    return { tasks, count: tasks.length, ...(date ? { date } : {}), summary: `${open} offene Aufgaben${date ? ` am ${date}` : ''}.` };
+    const carried = tasks.filter(task => !task.deletedAt && !doneOn(task, date ?? undefined) && isCarried(task, date ?? appToday())).length;
+    return {
+      tasks, count: tasks.length, open_count: open, carried_over_count: carried, ...(date ? { date } : {}),
+      summary: `${open === 1 ? '1 offene Aufgabe' : `${open} offene Aufgaben`}${date ? ` am ${date}` : ''}${carried ? `, davon ${carried} von früheren Tagen` : ''}.`,
+    };
   } catch (error) { agentError(error); }
 });
 
-export const POST = agentWriteRoute(async ({ body }) => {
-  try { return { created: true, task: await createTask(body) }; }
-  catch (error) { agentError(error); }
+// An agent whose call timed out tries again. The same task must not appear twice:
+// the same id, or the same open title, day and time within ten minutes, returns
+// the task that is already there.
+export const POST = agentWriteRoute(async ({ body, warn }) => {
+  const { allow_duplicate: allowDuplicate, ...input } = body;
+  if (allowDuplicate !== undefined && typeof allowDuplicate !== 'boolean') throw new AgentError('invalid_param', 'allow_duplicate muss true oder false sein.');
+  try {
+    if (!allowDuplicate && input.id === undefined) {
+      const twin = await findRecentTwin(input);
+      if (twin) {
+        warn.add('todo.duplicate', 'Diese Aufgabe wurde in den letzten zehn Minuten schon angelegt. Es wurde keine zweite erstellt. Mit allow_duplicate=true trotzdem anlegen.');
+        return { created: false, task: twin };
+      }
+    }
+    return { created: true, task: await createTask(input) };
+  } catch (error) {
+    if (error instanceof TodoError && error.code === 'todo_exists') {
+      const existing = await getTask(input.id as string, true).catch(() => null);
+      if (existing && !existing.deletedAt && existing.title === String(input.title ?? '').trim()) return { created: false, task: existing };
+    }
+    agentError(error);
+  }
 });
 
 export const PATCH = agentWriteRoute(async ({ body }) => {
   const { id, ...patch } = body;
-  try { return { changed: true, task: await updateTask(id as string, patch) }; }
-  catch (error) { agentError(error); }
+  try {
+    const before = await getTask(id as string);
+    const task = await updateTask(id as string, patch);
+    const changedFields = (Object.keys(task) as (keyof typeof task)[]).filter(key => key !== 'completedAt' && JSON.stringify(task[key]) !== JSON.stringify(before[key]));
+    return { changed: changedFields.length > 0, changed_fields: changedFields, task };
+  } catch (error) { agentError(error); }
 });
 
 // Soft-delete: the row remains in Supabase and can be restored.

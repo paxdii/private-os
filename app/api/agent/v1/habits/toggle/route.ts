@@ -1,5 +1,5 @@
 import { agentWriteRoute } from '@/lib/agent/handler';
-import { readBody, rejectUnknown, requireBoolean, requireString, writeDate } from '@/lib/agent/write/body';
+import { rejectUnknown, requireBoolean, requireString, writeDate } from '@/lib/agent/write/body';
 import { setDailyHabit } from '@/lib/agent/write/habits';
 
 export const runtime = 'nodejs';

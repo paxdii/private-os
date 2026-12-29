@@ -3,7 +3,7 @@ import { supa } from '@/lib/supabase';
 import type { Priority, Repeat, Slot, Subtask, Task, Theme } from './types';
 import { taskAppearance } from './appearance';
 import { appToday } from '@/lib/date';
-import { slotForTime } from './schedule';
+import { occursOn, slotForTime } from './schedule';
 
 const priorities = ['high', 'medium', 'low', 'none'] as const;
 const slots = ['anytime', 'morning', 'afternoon', 'evening'] as const;
@@ -21,7 +21,10 @@ type Row = {
   id: string; title: string; priority: Priority; scheduled_date: string | null; slot: Slot;
   duration: number; recurrence: Repeat; notes: string; subtasks: Subtask[]; done: boolean;
   completed_dates: string[]; sort_order: number; emoji: string; theme: Theme; deleted_at: string | null;
-  start_time: string | null; reminder: number | null; reminded_dates: string[];
+  start_time: string | null; reminder: number | null; reminded_dates: string[]; updated_at: string;
+  // Added by scripts/todo-history-schema.sql. Everything works without them;
+  // the planner then just cannot say since when a task is open or when it was done.
+  rolled_from?: string | null; completed_at?: string | null;
 };
 
 function toTask(row: Row): Task {
@@ -30,7 +33,8 @@ function toTask(row: Row): Task {
     slot: row.start_time ? slotForTime(row.start_time) : row.slot, time: row.start_time ?? null, duration: row.duration, repeat: row.recurrence,
     reminder: row.reminder ?? null, notes: row.notes,
     subtasks: row.subtasks, done: row.done, completedDates: row.completed_dates,
-    order: row.sort_order, emoji: row.emoji, theme: row.theme, deletedAt: row.deleted_at };
+    order: row.sort_order, emoji: row.emoji, theme: row.theme, deletedAt: row.deleted_at,
+    rolledFrom: row.rolled_from ?? null, completedAt: row.completed_at ?? null };
 }
 
 function validDate(value: unknown, field: string): string {
@@ -123,18 +127,35 @@ function toColumns(task: Partial<Task>) {
 
 /**
  * Unfinished one-off tasks from past days move to today, keeping their slot and
- * time, so nothing silently disappears into yesterday. Recurring tasks are left
- * alone — their next occurrence comes anyway. Idempotent; runs on every read.
+ * time, so nothing silently disappears into yesterday. `rolled_from` keeps the
+ * first planned day. Recurring tasks are left alone — their next occurrence
+ * comes anyway. Idempotent; runs on every read.
  */
 export async function rollOverTasks(today = appToday()): Promise<string[]> {
-  const { data, error } = await supa().from('todo_tasks')
-    .update({ scheduled_date: today, reminded_dates: [], updated_at: new Date().toISOString() })
-    .is('deleted_at', null).eq('done', false).eq('recurrence', 'none').lt('scheduled_date', today)
-    .select('id');
+  const overdue = () => supa().from('todo_tasks').select('*')
+    .is('deleted_at', null).eq('done', false).eq('recurrence', 'none').lt('scheduled_date', today);
+  const { data, error } = await overdue();
   if (error) throw error;
-  const ids = (data ?? []).map((row: { id: string }) => row.id);
-  if (ids.length) await scheduleMany(ids);
-  return ids;
+  const rows = (data ?? []) as Row[];
+  // One statement per day it was planned for; usually that is just yesterday.
+  const groups = new Map<string, { patch: Record<string, unknown>; ids: string[] }>();
+  for (const row of rows) {
+    const from = 'rolled_from' in row && !row.rolled_from ? row.scheduled_date! : null;
+    const group = groups.get(from ?? '') ?? { patch: { scheduled_date: today, reminded_dates: [], ...(from ? { rolled_from: from } : {}) }, ids: [] };
+    group.ids.push(row.id);
+    groups.set(from ?? '', group);
+  }
+  const moved: string[] = [];
+  for (const { patch, ids } of groups.values()) {
+    // Same conditions again: the task may have been ticked or moved meanwhile.
+    const { data: won, error: writeError } = await supa().from('todo_tasks')
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .in('id', ids).is('deleted_at', null).eq('done', false).lt('scheduled_date', today).select('id');
+    if (writeError) throw writeError;
+    moved.push(...(won ?? []).map((row: { id: string }) => row.id));
+  }
+  if (moved.length) await scheduleMany(moved);
+  return moved;
 }
 
 export async function listTasks(includeDeleted = false): Promise<Task[]> {
@@ -151,12 +172,28 @@ export async function listTasks(includeDeleted = false): Promise<Task[]> {
 }
 
 export async function getTask(id: string, includeDeleted = false): Promise<Task> {
+  return toTask(await getRow(id, includeDeleted));
+}
+
+async function getRow(id: string, includeDeleted = false): Promise<Row> {
   let query = supa().from('todo_tasks').select('*').eq('id', validId(id));
   if (!includeDeleted) query = query.is('deleted_at', null);
   const { data, error } = await query.maybeSingle();
   if (error) throw error;
   if (!data) throw new TodoError('todo_not_found', 'Aufgabe nicht gefunden.', 404);
-  return toTask(data as Row);
+  return data as Row;
+}
+
+/** An open task with the same title, day and time from the last ten minutes: a repeated request, not a second plan. */
+export async function findRecentTwin(input: Record<string, unknown>): Promise<Task | null> {
+  const values = validate(input, true);
+  let query = supa().from('todo_tasks').select('*').is('deleted_at', null).eq('done', false)
+    .eq('title', values.title!).gte('created_at', new Date(Date.now() - 10 * 60_000).toISOString());
+  query = values.date ? query.eq('scheduled_date', values.date) : query.is('scheduled_date', null);
+  query = values.time ? query.eq('start_time', values.time) : query.is('start_time', null);
+  const { data, error } = await query.limit(1);
+  if (error) throw error;
+  return data?.[0] ? toTask(data[0] as Row) : null;
 }
 
 export async function createTask(input: unknown): Promise<Task> {
@@ -173,32 +210,77 @@ export async function createTask(input: unknown): Promise<Task> {
   return task;
 }
 
+/**
+ * Change the given fields of a task. For a recurring task `done` applies to one
+ * occurrence: the day in `occurrence`, or today. Sending the same state twice
+ * changes nothing.
+ */
 export async function updateTask(id: string, input: unknown): Promise<Task> {
-  const values = validate(input, false);
+  const { occurrence, ...rest } = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
+  const values = validate(input && typeof input === 'object' && !Array.isArray(input) ? rest : input, false);
   if (!Object.keys(values).length) throw new TodoError('nothing_to_update', 'Keine Änderungen angegeben.');
-  const scheduling = (['date', 'slot', 'time', 'reminder', 'repeat'] as const).filter(k => k in values);
-  const current = values.title !== undefined || scheduling.length ? await getTask(id) : null;
-  // A clock time decides the section of the day. Moving a timed task into a
-  // section its time doesn't belong to drops the time instead.
-  if (values.time) values.slot = slotForTime(values.time);
-  else if (values.time === undefined && values.slot && current?.time && slotForTime(current.time) !== values.slot) values.time = null;
-  const columns = toColumns(values);
-  // A renamed task keeps a hand-picked icon, but an automatic one follows the title.
-  if (current && values.title !== undefined && values.emoji === undefined
-    && (current.emoji === taskAppearance(current.title).emoji || current.emoji === legacyEmoji(current.title))) {
-    const art = taskAppearance(values.title);
-    columns.emoji = art.emoji;
-    if (values.theme === undefined) columns.theme = art.theme;
+  if (occurrence !== undefined) {
+    validDate(occurrence, 'occurrence');
+    if (values.done === undefined) throw new TodoError('invalid_param', 'occurrence braucht done.');
   }
-  // Actually rescheduling re-arms the reminder for the new time.
-  const rescheduled = Boolean(current && scheduling.some(k => values[k] !== current[k]));
-  if (rescheduled) columns.reminded_dates = [];
-  const { data, error } = await supa().from('todo_tasks').update({ ...columns, updated_at: new Date().toISOString() }).eq('id', validId(id)).is('deleted_at', null).select('*').maybeSingle();
-  if (error) throw error;
-  if (!data) throw new TodoError('todo_not_found', 'Aufgabe nicht gefunden.', 404);
-  const task = toTask(data as Row);
-  if (rescheduled) await schedule(task);
-  return task;
+  const scheduling = (['date', 'slot', 'time', 'reminder', 'repeat'] as const).filter(k => k in values);
+  const needsCurrent = values.title !== undefined || values.done !== undefined || scheduling.length > 0;
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const row = needsCurrent ? await getRow(id) : null;
+    const current = row ? toTask(row) : null;
+    const next: Partial<Task> = { ...values };
+    // A clock time decides the section of the day. Moving a timed task into a
+    // section its time doesn't belong to drops the time instead.
+    if (next.time) next.slot = slotForTime(next.time);
+    else if (next.time === undefined && next.slot && current?.time && slotForTime(current.time) !== next.slot) next.time = null;
+
+    let guarded = false;
+    if (current && next.done !== undefined && (next.repeat ?? current.repeat) !== 'none') {
+      // `done` next to a new date is a client moving the task, not ticking it off.
+      if (next.completedDates === undefined && (occurrence !== undefined || next.date === undefined)) {
+        const day = (occurrence as string | undefined) ?? appToday();
+        if (!occursOn({ date: next.date ?? current.date, repeat: next.repeat ?? current.repeat }, day)) {
+          throw new TodoError('not_scheduled', `Die Aufgabe steht am ${day} nicht an. Mit occurrence den gemeinten Termin angeben.`);
+        }
+        next.completedDates = next.done
+          ? [...new Set([...current.completedDates, day])] : current.completedDates.filter(d => d !== day);
+        guarded = true;
+      }
+      delete next.done;
+      if (!Object.keys(next).length) return current;
+    }
+
+    const columns = toColumns(next);
+    if (row && next.done !== undefined && next.done !== row.done && 'completed_at' in row) {
+      columns.completed_at = next.done ? new Date().toISOString() : null;
+    }
+    // Choosing a new day is a decision; from then on the task is no longer late.
+    if (row && next.date !== undefined && next.date !== row.scheduled_date && 'rolled_from' in row) columns.rolled_from = null;
+    // A renamed task keeps a hand-picked icon, but an automatic one follows the title.
+    if (current && next.title !== undefined && next.emoji === undefined
+      && (current.emoji === taskAppearance(current.title).emoji || current.emoji === legacyEmoji(current.title))) {
+      const art = taskAppearance(next.title);
+      columns.emoji = art.emoji;
+      if (next.theme === undefined) columns.theme = art.theme;
+    }
+    // Actually rescheduling re-arms the reminder for the new time.
+    const rescheduled = Boolean(current && scheduling.some(k => next[k] !== current[k]));
+    if (rescheduled) columns.reminded_dates = [];
+    let query = supa().from('todo_tasks').update({ ...columns, updated_at: new Date().toISOString() }).eq('id', validId(id)).is('deleted_at', null);
+    // The list of done days is read and written back: only on the version we read.
+    if (guarded) query = query.eq('updated_at', row!.updated_at);
+    const { data, error } = await query.select('*').maybeSingle();
+    if (error) throw error;
+    if (!data) {
+      if (guarded) continue;
+      throw new TodoError('todo_not_found', 'Aufgabe nicht gefunden.', 404);
+    }
+    const task = toTask(data as Row);
+    if (rescheduled) await schedule(task);
+    return task;
+  }
+  throw new TodoError('conflict', 'Die Aufgabe wurde gerade mehrfach gleichzeitig geändert. Bitte noch einmal versuchen.', 409);
 }
 
 // Reminders are scheduled as sleeping workflow runs (lib/todo/reminders.ts).

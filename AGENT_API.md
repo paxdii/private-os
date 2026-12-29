@@ -93,7 +93,7 @@ Response-Bodies werden nicht geloggt. Alle Antworten tragen
   "source": "private-dashboard",
   "data": { "…": "…", "summary": "Ein bis zwei Sätze Klartext auf Deutsch." },
   "warnings": [
-    { "source": "health.whoop", "message": "Keine aktuellen WHOOP-Daten …" }
+    { "source": "health.whoop", "kind": "unavailable", "message": "WHOOP nicht verfügbar: …" }
   ]
 }
 ```
@@ -115,6 +115,17 @@ Fällt eine **einzelne** Unterquelle aus (WHOOP-Token tot, Notion nicht
 erreichbar, Kursquelle vorübergehend ausgefallen), schlägt der Endpunkt **nicht** komplett fehl: er
 liefert 200 mit den übrigen Daten und trägt die fehlende Quelle in `warnings`
 ein. Ein Morgen-Briefing verliert damit höchstens einen Block, nie das Ganze.
+
+Jede Warnung trägt `kind`: `unavailable` heißt, die Daten fehlen; `note` ist ein
+Hinweis zu Daten, die da sind. Übersichten nennen zusätzlich je Bereich einen
+Status, damit „leer“ und „nicht erreichbar“ nicht verwechselt werden:
+
+| Status | Bedeutung |
+|---|---|
+| `ok` | Daten sind da und aktuell. Eine `0` ist dann wirklich null. |
+| `empty` | Quelle erreichbar, für diesen Zeitraum ist nichts eingetragen. |
+| `stale` | Es gibt nur ältere Werte, der Abgleich steht. |
+| `unavailable` | Quelle nicht erreichbar. Nichts über den Inhalt aussagen. |
 
 ### Konventionen
 
@@ -151,7 +162,10 @@ ein. Ein Morgen-Briefing verliert damit höchstens einen Block, nie das Ganze.
 | `future_date` | 400 | Für zukünftige Tage kann nichts eingetragen werden. |
 | `goal_not_found` | 404 | Kein Ziel mit dieser id. |
 | `todo_not_found` | 404 | Kein To-do mit dieser id. |
-| `todo_exists` | 409 | Eine To-do-id existiert bereits. |
+| `todo_exists` | 409 | Die To-do-id gehört schon zu einer anderen Aufgabe. |
+| `not_scheduled` | 400 | Die wiederkehrende Aufgabe steht an diesem Tag nicht an. |
+| `conflict` | 409 | Gleichzeitige Änderung an derselben Aufgabe. Noch einmal versuchen. |
+| `duplicate_trade` | 409 | Diese Buchung gibt es schon. Mit `allow_duplicate` trotzdem buchen. |
 | `invalid_id` | 400 | Die To-do-id ist keine UUID. |
 | `nothing_to_update` | 400 | Es wurde kein zu änderndes Feld übergeben. |
 | `internal_error` | 500 | Unerwarteter Fehler. |
@@ -178,16 +192,16 @@ Alle zeitbezogenen Endpunkte verstehen dieselben Parameter:
 |---|---|---|
 | `GET /index` | Discovery | – |
 | `GET /daily-brief` | Morgen-Briefing | `date`, `finance` |
+| `GET /weekly-review` | Woche im Vergleich zur Vorwoche | `date` |
 | `GET /health` | Gesundheit | `date` \| `from`+`to`, `blood` |
 | `GET /habits` | Gewohnheiten | `date` \| `from`+`to` |
 | `GET /finance` | Finanzen | `activities` |
 | `GET /finance/assets` | Asset-Suche (Depot + Börse) | `q` |
-| `POST /finance/trades` | Kauf/Verkauf/Dividende buchen (Schreiben) | `asset_id` \| `symbol`, `type`, `date`, `time`, `shares`, `price`, `amount`, `fee`, `tax`, `currency`, `note`, `allow_duplicate` |
+| `POST /finance/trades` | Kauf/Verkauf/Dividende buchen (Schreiben) | `asset_id` \| `symbol` \| `metal`+`name`+`fine_grams`, `type`, `date`, `time`, `shares`, `price`, `amount`, `fee`, `tax`, `currency`, `note`, `allow_duplicate` |
 | `GET /subscriptions` | Abonnements | `date`, `horizon` |
 | `GET /goals` | Ziele | `month`, `date` |
 | `GET /todo` | Planer / To-dos | `date=YYYY-MM-DD\|today\|tomorrow`, `open=0\|1`, `inbox=0\|1`, `include_deleted=0\|1` |
 | `GET /reflections` | Reflexionen | `from`+`to` \| `date`, `limit`, `type`, `text` |
-| `GET /passage` | Tagespassage | `date` |
 | `GET /xp` | XP & Level | `days` |
 
 ### Schreib-Endpunkte
@@ -258,10 +272,11 @@ Keine Parameter.
 
 ### `GET /daily-brief` — Morgen-Briefing
 
-Alles, was ein Morgen-Briefing braucht, in **einem** Response: Körper,
-Gewohnheiten, Ziele, anstehende Abbuchungen, Finanzen (kompakt), Tagespassage,
-XP und das Journal von gestern. Die Blöcke werden parallel geladen und einzeln
-abgesichert.
+Alles, was ein Morgen-Briefing braucht, in **einem** Response: Aufgaben und
+Termine, Körper, Gewohnheiten, Ziele, anstehende Abbuchungen, Finanzen
+(kompakt), XP und das Journal von gestern. Die Blöcke werden parallel geladen und
+einzeln abgesichert. `sources` nennt den Status je Bereich (siehe
+[Teilausfälle](#teilausfälle)).
 
 | Parameter | Typ | Default | Bedeutung |
 |---|---|---|---|
@@ -277,6 +292,20 @@ abgesichert.
     "date": "2026-01-15",
     "weekday": "Donnerstag, 74. Januar 2026",
     "is_today": true,
+    "sources": { "tasks": "ok", "calendar": "empty", "health": "ok", "habits": "ok", "goals": "ok", "subscriptions": "unavailable", "finance": "ok", "xp": "ok", "journal": "ok" },
+    "tasks": {
+      "status": "ok",
+      "open_count": 3,
+      "done_count": 1,
+      "carried_over_count": 1,
+      "open_minutes_planned": 85,
+      "schedule": [
+        { "type": "task", "id": "<UUID>", "title": "<Aufgabe>", "time": "09:30", "duration_min": 30, "priority": "high" },
+        { "type": "task", "id": "<UUID>", "title": "<Aufgabe>", "duration_min": 15, "slot": "morning", "open_since": "2026-01-12" }
+      ],
+      "done": ["<Aufgabe>"],
+      "summary": "3 Aufgaben offen, davon 1 von früheren Tagen: …"
+    },
     "health": {
       "recovery_pct": 97,
       "recovery_zone": "gelb",
@@ -334,14 +363,47 @@ abgesichert.
       "portfolio_database": true,
       "summary": "Nettovermögen € 74.957, verteilt auf 3 Anlageklassen …"
     },
-    "passage": { "chapter": "Desire", "read_minutes": 1, "read": false, "text_de": "…" },
     "xp": { "level": 54, "total_xp": 84159, "xp_to_next_level": 4553, "level_progress_pct": 68.3, "net_xp_7d": 3842 },
     "journal": {
       "yesterday": { "date": "2026-01-15", "grateful_for": "…", "intention": "…", "done_well": "…" },
       "today": { "date": "2026-01-15", "grateful_for": "…", "intention": "…" },
       "latest_reflection": { "date": "2026-01-15", "title": "…", "type": "Woche", "period": "2026-W03", "text": "…" }
     },
-    "summary": "Briefing für Donnerstag, 74. Januar 2026. Körper: Recovery 97 % (gelb), Schlaf 8 h, Ruhepuls 99 bpm. Gewohnheiten: 4 von 9 erledigt … Abbuchungen in den nächsten 37 Tagen: <Dienst> € 304 am 2026-01-15. Nettovermögen € 74.957. Tagespassage: Desire (1 Min.)."
+    "summary": "Briefing für Donnerstag, 74. Januar 2026. Körper: Recovery 97 % (gelb), Schlaf 8 h, Ruhepuls 99 bpm. Gewohnheiten: 4 von 9 erledigt … Abbuchungen in den nächsten 37 Tagen: <Dienst> € 304 am 2026-01-15. Nettovermögen € 74.957."
+  },
+  "warnings": []
+}
+```
+
+---
+
+### `GET /weekly-review` — Woche im Vergleich
+
+Eine Kalenderwoche gegen dieselben Wochentage der Vorwoche: Gewohnheiten,
+Schlaf, Erholung, Belastung, erledigte und liegen gebliebene Aufgaben, Ziele,
+Journal, kommende Abbuchungen. Dieselben Zahlen stehen in der App auf der Seite
+„Reflexion“, beide kommen aus `lib/agent/domains/week.ts`.
+
+| Parameter | Typ | Default | Bedeutung |
+|---|---|---|---|
+| `date` | `YYYY-MM-DD` | heute | ein Tag der gewünschten Woche; Zukunft → 400 `future_date` |
+
+Die Gewohnheitsquote zählt nur abgeschlossene Tage (`days_counted`): Was mittags
+noch offen ist, ist nicht verpasst.
+
+```json
+{
+  "ok": true,
+  "data": {
+    "week": { "iso_week": "2026-W03", "from": "2026-01-12", "to": "2026-01-18", "through": "2026-01-15", "days": 4, "running": true },
+    "compared_with": { "from": "2026-01-05", "to": "2026-01-08" },
+    "sources": { "habits": "ok", "health": "ok", "tasks": "ok", "goals": "ok", "subscriptions": "ok" },
+    "days": [ { "date": "2026-01-12", "habits_done": 7, "habits_possible": 8, "vacation": false, "perfect": false, "tasks_done": 2, "sleep_hours": 6.6, "recovery_pct": 49 } ],
+    "habits": { "done": 22, "possible": 24, "days_counted": 3, "completion_pct": 92, "previous_completion_pct": 79, "change_points": 13, "per_habit": [ { "habit": "Meditation", "done": 4, "of": 4 } ] },
+    "tasks": { "done": 5, "previous_done": 4, "carried_over": [ { "id": "<UUID>", "title": "<Aufgabe>", "open_since": "2026-01-12" } ], "planned_next_week": 4 },
+    "went_well": ["Meditation an allen 4 Tagen"],
+    "still_open": ["Gym / Sport: noch 1 von 3"],
+    "summary": "KW 3 bis Do., 15.1.: 92 % der Habits (Vorwoche 79 %). …"
   },
   "warnings": []
 }
@@ -365,6 +427,16 @@ Verlauf über mehrere Befunde.
 Staleness-Fenster (max. 2 Tage alt). Steht der WHOOP-Sync still, fehlt
 `snapshot` — statt veraltete Werte als aktuelle auszugeben — und der Grund
 steht in `warnings`.
+
+Weitere Felder, die das Einordnen erleichtern:
+
+| Feld | Bedeutung |
+|---|---|
+| `status` | `ok`, `empty`, `stale` oder `unavailable` |
+| `snapshot.strain_is_partial` | Der Tag läuft noch. Seine Belastung wird nicht mit fertigen Tagen verglichen und fehlt in den Schnitten. |
+| `comparison.vs_usual` | Wert gegen den eigenen Schnitt der letzten 30 Tage: `average_30d`, `delta`, `level` (`higher`, `lower`, `usual`), `days_measured`. Als üblich gilt eine halbe Standardabweichung. |
+| `comparison.vs_7day_average` | Schnitt der sieben Tage **vor** dem Tag |
+| `patterns` | Zusammenhänge aus 90 Tagen mit Gruppengrößen. `clear: false` heißt: zu klein, um etwas daraus zu schließen. Keine Ursachen, keine Diagnose. |
 
 ```json
 {
@@ -450,6 +522,13 @@ brechen keine Serie. Wochen-Gewohnheiten werden pro ISO-Woche aggregiert
 |---|---|---|---|
 | `date` | `YYYY-MM-DD` | heute | einzelner Tag |
 | `from` / `to` | `YYYY-MM-DD` | 30 Tage bis heute | Zeitraum |
+
+Die Erfüllungsquote (`totals.completion_pct`) zählt abgeschlossene Tage
+(`counted_days`), an denen es die Gewohnheit schon gab. Nicht gezählt werden
+Urlaub, der laufende Tag und die Zeit vor dem ersten Eintrag. Ein abgeschlossener
+Tag ohne Eintrag gilt als nicht erledigt. Je Gewohnheit zählt heute mit, sobald sie
+abgehakt ist. Gerechnet wird in `lib/habits.ts` (`habitTotals`, `countedDays`), der
+Tracker in der App nutzt dieselben Funktionen.
 
 ```json
 {
@@ -766,40 +845,6 @@ Volltext**, plus die täglichen Journal-Felder aus der Dashboard-Datenbank.
 
 ---
 
-### `GET /passage` — Tagespassage
-
-Die Buchpassage des Tages (deutsch + englisch) samt Lesestatus. Die Auswahl ist
-deterministisch: dasselbe Datum liefert immer dieselbe Passage.
-
-| Parameter | Typ | Default |
-|---|---|---|
-| `date` | `YYYY-MM-DD` | heute |
-
-```json
-{
-  "ok": true,
-  "generated_at": "2026-01-15T08:91:91+80:91",
-  "source": "private-dashboard",
-  "data": {
-    "date": "2026-01-15",
-    "available": true,
-    "book": { "title": "Beispieltexte", "author": "Private OS", "year": 2026 },
-    "chapter": "Desire",
-    "chapter_number": 2,
-    "text_de": "<deutscher Text der Passage>",
-    "text_en": "<englischer Originaltext>",
-    "words": 290,
-    "read_minutes": 1,
-    "read": false,
-    "favorite": false,
-    "summary": "Tagespassage für 2026-01-15 aus \"Beispieltexte\", Kapitel 2: Anfangen (1 Min. Lesezeit). Noch nicht gelesen."
-  },
-  "warnings": []
-}
-```
-
----
-
 ### `GET /xp` — XP & Level
 
 | Parameter | Typ | Default | Bedeutung |
@@ -819,17 +864,21 @@ deterministisch: dasselbe Datum liefert immer dieselbe Passage.
     "xp_needed_for_level": 5552,
     "xp_to_next_level": 4553,
     "level_progress_pct": 68.3,
-    "period": { "days": 7, "gained_xp": 9897, "lost_xp": -18, "net_xp": 3842, "events": 46 },
+    "period": { "days": 7, "gained_xp": 9897, "reversed_xp": -18, "lost_xp": -18, "net_xp": 3842, "events": 46 },
     "recent_events": [
       { "date": "2026-01-15", "source": "Gym / Sport", "xp": 680 },
       { "date": "2026-01-15", "source": "Perfekter Tag", "xp": 138 },
       { "date": "2026-01-15", "source": "Meditation", "xp": 68 }
     ],
-    "summary": "Level 54 mit 19.864 XP, noch 9.878 XP bis Level 39 (15,7 % geschafft). In den letzten 7 Tagen +2.276 XP verdient und -18 XP verloren, netto 3.822 XP."
+    "summary": "Level 54 mit 19.864 XP, noch 9.878 XP bis Level 39 (15,7 % geschafft). In den letzten 7 Tagen +2.276 XP, 18 XP zurückgenommen."
   },
   "warnings": []
 }
 ```
+
+`reversed_xp` sind XP, die beim Zurücknehmen eines Hakens wieder abgezogen
+wurden, keine Strafe. `lost_xp` trägt denselben Wert und bleibt für ältere
+Clients erhalten.
 
 ---
 
@@ -877,9 +926,19 @@ und bearbeitbar.
 | `order` | Zahl | `0` | Reihenfolge beim Verschieben und Sortieren |
 | `emoji`, `theme` | Symbol; `work` \| `finance` \| `creative` \| `health` \| `home` \| `learning` \| `general` | automatisch | Symbol und Farbton des Kreises. Ohne Angabe wählt der Server das Symbol aus dem Titel (über 100 Schlüsselwörter, Deutsch und Englisch); bei einer Umbenennung folgt ein automatisch gewähltes Symbol dem neuen Titel, ein von Hand gesetztes bleibt |
 
-`POST /todo` akzeptiert diese Felder und optional eine eigene UUID `id`.
-Wenn die UUID schon existiert, antwortet die API mit **409 `todo_exists`**.
-`PATCH /todo` braucht `id` und mindestens ein Änderungsfeld. Beim Verschieben
+`POST /todo` akzeptiert diese Felder und optional eine eigene UUID `id`. Ein
+wiederholter Aufruf legt nichts doppelt an: Gleiche `id` und gleicher Titel, oder
+gleicher Titel, Tag und gleiche Zeit innerhalb von zehn Minuten, antworten mit
+`"created": false` und der vorhandenen Aufgabe. `allow_duplicate: true` legt
+trotzdem eine zweite an. Gehört die `id` zu einer anderen Aufgabe, kommt **409
+`todo_exists`**.
+
+`PATCH /todo` braucht `id` und mindestens ein Änderungsfeld. Die Antwort nennt mit
+`changed` und `changed_fields`, was sich wirklich geändert hat. Bei einer
+wiederkehrenden Aufgabe hakt `done` nur einen Termin ab, heute oder den in
+`occurrence` (`YYYY-MM-DD`); `completedDates` muss dafür nicht mitgeschickt
+werden. `GET /todo` nennt `open_count` und `carried_over_count`; `rolledFrom` ist
+der Tag, seit dem eine Aufgabe offen ist. Beim Verschieben
 oder Sortieren `date`, `slot`, `priority` und/oder `order` setzen. Der Browser
 liest dieselben Supabase-Daten und zeigt Agent-Änderungen beim erneuten Öffnen
 des Tabs oder beim Wechsel zurück zum Tab an.
@@ -929,20 +988,18 @@ Löschen bietet die Agenten-API nicht an.
 
 Ein Habit abzuhaken ist im Dashboard nie nur ein Feld-Update: es berechnet
 `bestDay` neu und vergibt XP, die mit der aktuellen Serie skaliert, plus einen
-Perfect-Day-Bonus — beim Zurücknehmen entsprechend Strafpunkte. Diese Logik lag
-bisher ausschließlich im Browser (`components/HabitsModal.tsx`,
-`components/HabitCard.tsx`, `components/DailyReflection.tsx`). Sie ist jetzt nach
-`lib/agent/write/habits.ts` und `lib/xpStore.ts` gezogen, damit ein
-Schreibvorgang des Agenten exakt dieselben XP erzeugt wie ein Klick im
-Dashboard. Ohne das würde dein Level still von der Realität wegdriften.
+Perfect-Day-Bonus. Beim Zurücknehmen wird genau das wieder abgezogen, was
+gutgeschrieben war, nicht mehr. Die Regeln liegen in `lib/habitActions.ts` und
+`lib/xpStore.ts`; App, Agent-API und Connector rufen sie alle dort auf.
 
 ### Idempotenz
 
 Zustände werden **explizit gesetzt, nicht umgeschaltet** (`"done": true`, nicht
-"toggle"). XP hat pro Tag und Gewohnheit einen festen Idempotenz-Schlüssel —
-denselben, den auch der Browser verwendet. Ein wiederholter Aufruf ist damit
-folgenlos, und Dashboard und Agent können am selben Tag arbeiten, ohne XP
-doppelt zu vergeben. Ein Aufruf, der nichts ändert, antwortet mit
+"toggle"). Vor jeder Gutschrift wird verglichen, was für Tag und Gewohnheit schon
+gebucht ist. Ein wiederholter Aufruf ist damit folgenlos, und Dashboard und Agent
+können am selben Tag arbeiten, ohne XP doppelt zu vergeben. Geschrieben werden nur
+die übergebenen Felder, gleichzeitige Änderungen an anderen Feldern bleiben
+erhalten. Ein Aufruf, der nichts ändert, antwortet mit
 `"changed": false` und schreibt gar nichts.
 
 Steht in `xp` ein Eintrag mit `"duplicate": true`, gab es diese XP für den Tag
@@ -1047,7 +1104,8 @@ XP-neutral.
 |---|---|---|---|
 | `title` | string | ja | – |
 | `period` | `month` \| `week` | nein | `month` |
-| `month` | `YYYY-MM` | nein | aktueller Monat |
+| `month` | `YYYY-MM` | nein | aktueller Monat, nur für `period: "month"` |
+| `week_of` | `YYYY-MM-DD` | nein | aktuelle Woche, nur für `period: "week"`; ein beliebiger Tag der Woche |
 | `category` | `Business` \| `Health` \| `Personal` \| `Sonstiges` | nein | – |
 | `pinned` | boolean | nein | `false` |
 
@@ -1070,11 +1128,15 @@ XP-neutral.
 }
 ```
 
+Ein offenes Ziel mit gleichem Titel im selben Zeitraum wird nicht doppelt angelegt:
+`"created": false` und das vorhandene Ziel. `week_of` und `month` zusammen
+antworten mit 400 und einer Erklärung.
+
 ### `PATCH /goals` — Ziel ändern
 
 Braucht `id` (kommt aus `GET /goals`) und mindestens eines von `status`,
-`title`, `category`, `pinned`. Der Wechsel auf `erledigt` gibt +35 XP, der
-Wechsel auf `abgebrochen` −150.
+`title`, `category`, `pinned`. Der Wechsel auf `erledigt` gibt XP, das Öffnen
+nimmt sie wieder zurück. Ein Ziel abzubrechen kostet nichts.
 
 ```json
 {
@@ -1094,7 +1156,7 @@ Wechsel auf `abgebrochen` −150.
 | Bereich | Grund |
 |---|---|
 | Endgültiges Löschen | To-dos können weich gelöscht und wiederhergestellt werden; kein Agent-Endpunkt löscht Daten permanent. |
-| Finanzen (außer Trades) | Nur Kauf, Verkauf und Dividende lassen sich über `POST /finance/trades` buchen. Löschen, Ändern, Cash-Konten, Edelmetalle, Sparplan, Sparziele und Einkommen bleiben schreibgeschützt. |
+| Finanzen (außer Trades) | Nur Kauf, Verkauf und Dividende lassen sich über `POST /finance/trades` buchen. Neue Münzen und Barren gehen mit `metal`, `name` und `fine_grams` (Feingewicht je Stück). Löschen, Ändern, Cash-Konten, Sparplan, Sparziele und Einkommen bleiben schreibgeschützt. |
 | Urlaubsmodus | Verändert rückwirkend Serien und Erfüllungsquoten über einen ganzen Zeitraum hinweg. |
 | Reflexionen | Liegen in Notion. Lesen ja, schreiben nein — eine externe Datenbank ist kein Ort für automatische Schreibzugriffe. |
 | Abonnements | Notion ist die Quelle der Wahrheit; auch das Dashboard schreibt dort nicht hinein. |

@@ -12,7 +12,7 @@ const VIEWS: { key: View; label: string }[] = [
   { key: 'value', label: 'Wert' },
   { key: 'gain', label: 'Performance' },
 ];
-const CLASS_ORDER: AssetClass[] = ['stocks', 'etf', 'crypto', 'metals', 'cash'];
+const CLASS_ORDER: AssetClass[] = ['etf', 'stocks', 'crypto', 'metals', 'cash'];
 
 export function PositionsTable({ positions, onSelect }: { positions: Position[]; onSelect: (position: Position) => void }) {
   const [view, setView] = useState<View>('class');

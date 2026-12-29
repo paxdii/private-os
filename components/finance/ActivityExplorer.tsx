@@ -1,7 +1,7 @@
 'use client';
 import { useMemo, useState } from 'react';
 import type { ActivityType, FinanceActivity } from '@/lib/finance/types';
-import { eur, money, signedEur } from './format';
+import { eur, foreignValue, priceBoth, signedEur } from './format';
 import { Money } from './Privacy';
 import { ActivitiesList } from './ActivitiesList';
 
@@ -40,9 +40,10 @@ export function ActivityExplorer({ activities }: { activities: FinanceActivity[]
       <div className="finance-activity-list" aria-live="polite">
         {filtered.length ? filtered.map((activity) => <div className="finance-activity-row" key={activity.id}>
           <div className="min-w-0"><strong>{activity.name || labels[activity.type]}</strong><span>{labels[activity.type]} · {activity.datetime.slice(0, 10)}{activity.identifier ? ` · ${activity.identifier}` : ''}</span>
-            {(activity.type === 'buy' || activity.type === 'sell') && activity.shares != null && <small>{activity.shares.toLocaleString('de-AT', { maximumFractionDigits: 8 })} Anteile{activity.currency && activity.currency !== 'EUR' && activity.priceOriginal != null ? ` × ${money(activity.priceOriginal, activity.currency)}` : activity.price != null ? ` × ${money(activity.price)}` : ''}</small>}
+            {(activity.type === 'buy' || activity.type === 'sell') && activity.shares != null && <small>{activity.shares.toLocaleString('de-AT', { maximumFractionDigits: 8 })} Anteile{priceBoth(activity) && ` × ${priceBoth(activity)}`}</small>}
           </div>
           <div className="finance-activity-row__amount"><Money>{eur(activity.amount, { decimals: true })}</Money>
+            {foreignValue(activity).amount && <small><Money>{foreignValue(activity).amount}</Money></small>}
             {activity.realizedGainNet != null && <small>Realisiert {signedEur(activity.realizedGainNet)}</small>}
             {!!(activity.fee || activity.tax) && <small>Kosten {eur((activity.fee || 0) + (activity.tax || 0), { decimals: true })}</small>}
           </div>

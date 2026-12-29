@@ -30,6 +30,11 @@ const LEGACY_KEY = 'private-dashboard-planner-v1';
 const VIEW_KEY = 'planner-view';
 const COLLAPSE_KEY = 'planner-collapsed';
 
+const EDITABLE = ['title', 'priority', 'date', 'slot', 'time', 'duration', 'repeat', 'reminder', 'notes', 'subtasks', 'done', 'completedDates', 'order', 'emoji', 'theme'] as const;
+function changedFields(before: Task, after: Task): Partial<Task> {
+  return Object.fromEntries(EDITABLE.filter(key => JSON.stringify(before[key]) !== JSON.stringify(after[key])).map(key => [key, after[key]]));
+}
+
 function useMobile() {
   const [mobile, setMobile] = useState(false);
   useEffect(() => {
@@ -75,7 +80,7 @@ export default function Planner() {
   const deepLinked = useRef(false);
   const [clockDate, setClockDate] = useState(() => new Date());
   useEffect(() => {
-    const id = window.setInterval(() => setClockDate(new Date()), 20_000);
+    const id = window.setInterval(() => { setClockDate(new Date()); setToday(appToday()); }, 20_000);
     return () => window.clearInterval(id);
   }, []);
   const swipe = useDragControls();
@@ -107,6 +112,16 @@ export default function Planner() {
     window.addEventListener('focus', onVisible);
     return () => { document.removeEventListener('visibilitychange', onVisible); window.removeEventListener('focus', onVisible); };
   }, [load]);
+
+  // Left open overnight: the shown day moves on with the calendar, and open tasks with it.
+  const shownToday = useRef(today);
+  useEffect(() => {
+    if (shownToday.current === today) return;
+    const before = shownToday.current;
+    shownToday.current = today;
+    setAnchor(prev => prev === before ? today : prev);
+    void load();
+  }, [today, load]);
 
   // A push notification opens /todo?task=<id>.
   useEffect(() => {
@@ -199,8 +214,13 @@ export default function Planner() {
   function saveTask(task: Task) {
     const exists = tasks.some(t => t.id === task.id);
     setTasks(prev => exists ? prev.map(t => t.id === task.id ? task : t) : [...prev, task]);
-    const { deletedAt: _deleted, ...payload } = task;
-    void write(exists ? 'PATCH' : 'POST', payload);
+    if (!exists) void write('POST', task);
+    else {
+      // Only what was edited in the sheet. Anything an assistant or another
+      // device changed meanwhile stays as it is.
+      const patch = editing ? changedFields(editing.task, task) : task;
+      if (Object.keys(patch).length) void write('PATCH', { id: task.id, ...patch });
+    }
     setEditing(null);
   }
   function deleteTask(task: Task) {
@@ -213,14 +233,14 @@ export default function Planner() {
     const wasDone = doneOn(task, occurrence);
     const patch = occurrence
       ? { completedDates: wasDone ? task.completedDates.filter(d => d !== occurrence) : [...task.completedDates, occurrence] }
-      : { done: !task.done };
+      : { done: !wasDone };
     if (!wasDone) {
       setSettling(prev => [...prev, task.id]);
       window.setTimeout(() => setSettling(prev => prev.filter(id => id !== task.id)), reduce ? 0 : 750);
     }
     const next = tasks.map(t => t.id === task.id ? { ...t, ...patch } : t);
     setTasks(next);
-    void write('PATCH', { id: task.id, ...patch });
+    void write('PATCH', { id: task.id, done: !wasDone, ...(occurrence ? { occurrence } : {}) });
     if (!wasDone && !reduce && date) {
       const list = next.filter(t => occursOn(t, date));
       if (list.length > 1 && list.every(t => doneOn(t, date))) void celebrate();
@@ -248,8 +268,8 @@ export default function Planner() {
       else if (index > 0) order = (peers[index - 1].order + peers[index].order) / 2;
     }
     const current = tasks.find(t => t.id === taskId);
-    const patch = date ? { date, slot, order, done: false } : { date, priority, order, done: false };
-    if (current && current.date === patch.date && ('slot' in patch ? current.slot === patch.slot : current.priority === patch.priority) && !beforeId) return;
+    const patch = { date, order, ...(date ? { slot } : { priority }), ...(current?.done ? { done: false } : {}) };
+    if (current && current.date === patch.date && (date ? current.slot === slot : current.priority === priority) && !beforeId) return;
     // A clock time belongs to one section; dropping it elsewhere drops the time (the server does the same).
     if (date && current?.time && slotForTime(current.time) !== slot) Object.assign(patch, { time: null });
     setTasks(prev => prev.map(t => t.id === taskId ? { ...t, ...patch } : t));

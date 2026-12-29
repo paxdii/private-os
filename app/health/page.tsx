@@ -1,9 +1,11 @@
 'use client';
-import { useEffect, useState, type JSX } from 'react';
+import { useState } from 'react';
 import dynamic from 'next/dynamic';
 import { WhoopHero } from '@/components/WhoopHero';
 import { useCachedFetch, bustCache } from '@/lib/fetchCache';
-import { IconRefresh, IconBattery, IconMoon, IconBolt, IconActivity, IconCheck, IconMinus, IconWarning } from '@/components/icons';
+import { IconRefresh } from '@/components/icons';
+import { baseline, patterns, patternText, type BodyMetric } from '@/lib/health/baseline';
+import { useAppDay } from '@/lib/useAppDay';
 import { mergeCurrentDaily } from '@/lib/whoopMerge';
 import { AnimatedTabs } from '@/components/AnimatedTabs';
 
@@ -42,14 +44,10 @@ export default function HealthPage() {
   );
   const whoopDays = data?.days ?? [];
   const [syncing, setSyncing] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const { today } = useAppDay();
   const [tab, setTab] = useState<'live' | 'report'>('live');
   const [trendDays, setTrendDays] = useState<14 | 30 | 90>(30);
-
-  useEffect(() => {
-    if (error) setErr(error.message);
-    else if (data) setErr(null);
-  }, [error, data]);
 
   async function sync() {
     setSyncing(true);
@@ -59,36 +57,30 @@ export default function HealthPage() {
       bustCache('/api/whoop/daily');
       window.dispatchEvent(new CustomEvent('whoop:changed'));
       await refresh();
-      setErr(null);
-    } catch (e: any) {
-      setErr('Sync fehlgeschlagen — verbinde WHOOP neu via Connect.');
+      setSyncError(null);
+    } catch {
+      setSyncError('WHOOP konnte nicht abgeglichen werden. Verbinde WHOOP neu, falls das öfter passiert.');
     } finally { setSyncing(false); }
   }
 
-  const last = mergeCurrentDay(whoopDays);
-  const recentDays = lastCalendarDays(whoopDays, 30);
-  const avgRecovery = avg(recentDays.map(d => d.recovery));
-  const avgSleep = avg(recentDays.map(d => d.sleepHours));
-  const avgStrain = avg(recentDays.map(d => d.strain));
+  const last = mergeCurrentDaily(whoopDays);
   const currentWeight = [...whoopDays].reverse().find(d => d.bodyWeightKg != null)?.bodyWeightKg;
-  const needsWhoopConnect = !loading && (
-    whoopDays.length === 0 ||
-    /connect|token|verbinde/i.test(err || '')
-  );
+  const needsWhoopConnect = !!syncError || (!loading && !error && whoopDays.length === 0);
+  const observed = patterns(whoopDays, today);
 
   return (
     <main className="max-w-7xl mx-auto px-4 md:px-8 pt-8 pb-12 min-w-0">
       <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
         <div>
-          <h1 className="h1">Health</h1>
-          <p className="text-secondary text-sm mt-1">{tab === 'live' ? 'WHOOP & Apple Health · letzte 6 Monate' : 'Manueller WHOOP-Export & Blutbefunde · Jahresanalyse'}</p>
+          <h1 className="h1">Gesundheit</h1>
+          <p className="text-secondary text-sm mt-1">{tab === 'live' ? 'Erholung, Schlaf und Belastung aus WHOOP' : 'Jahresanalyse aus WHOOP-Export und Blutbefunden'}</p>
         </div>
         {/* Same sliding-pill tabs the rest of the dashboard uses, for consistency. */}
         <div className="control-row">
           {tab === 'live' && (
             <>
-              <button onClick={sync} disabled={syncing} className="btn-ghost inline-flex items-center gap-1.5"><IconRefresh size={14} className={syncing ? 'animate-spin' : undefined} />{syncing ? 'Sync…' : 'Sync'}</button>
-              {needsWhoopConnect && <a href="/api/whoop/auth" className="btn btn-primary">Connect WHOOP</a>}
+              <button onClick={sync} disabled={syncing} className="btn-ghost inline-flex items-center gap-1.5"><IconRefresh size={14} className={syncing ? 'animate-spin' : undefined} />{syncing ? 'Gleicht ab …' : 'Abgleichen'}</button>
+              {needsWhoopConnect && <a href="/api/whoop/auth" className="btn btn-primary">WHOOP verbinden</a>}
             </>
           )}
           <AnimatedTabs<'live' | 'report'>
@@ -103,35 +95,25 @@ export default function HealthPage() {
 
       {tab === 'live' && <>
 
-      {err && (
-        <div className="card mt-4 border-red/30">
-          <p className="text-red text-sm">{err}</p>
+      {(syncError || (error && !data)) && (
+        <div role="alert" className="notice notice--error mt-6 flex flex-wrap items-center justify-between gap-3 text-sm">
+          <span>{syncError ?? 'Die Gesundheitsdaten konnten nicht geladen werden.'}</span>
+          {!syncError && <button type="button" className="btn-ghost btn-sm" onClick={() => void refresh()}>Neu laden</button>}
         </div>
       )}
 
-      <div className="mt-6 grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <div className="lg:col-span-2"><WhoopHero day={last || null} /></div>
-        <div className="card flex flex-col justify-center gap-0 h-full">
-          <div className="label">Durchschnitt · letzte 30 Tage</div>
-          <AvgRow icon={IconBattery} label="⌀ Erholung" value={avgRecovery != null ? `${Math.round(avgRecovery)}%` : '–'} />
-          <hr className="border-white/[0.06]" />
-          <AvgRow icon={IconMoon} label="⌀ Schlaf" value={avgSleep != null ? `${avgSleep.toFixed(1)} h` : '–'} />
-          <hr className="border-white/[0.06]" />
-          <AvgRow icon={IconBolt} label="⌀ Belastung" value={avgStrain != null ? avgStrain.toFixed(1) : '–'} />
-        </div>
+      <div className="mt-6 grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
+        <WhoopHero day={last || null} loading={loading} failed={!!error && !data} />
+        <BaselineCard days={whoopDays} today={today} loading={loading} />
       </div>
 
       {loading ? (
         <div className="grid md:grid-cols-2 gap-5 mt-6">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="card h-56 animate-pulse" />)}</div>
       ) : (
         <>
-          <div className="mt-6">
-            <HealthSummary days={whoopDays} />
-          </div>
-
           <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="h2">WHOOP Trends</h2>
+              <h2 className="h2">Verlauf</h2>
               <p className="text-secondary text-xs mt-1">7-Tage-Mittel und Vergleich der letzten zwei Wochen</p>
             </div>
             <div className="seg" role="group" aria-label="Zeitraum der Trends">
@@ -147,6 +129,18 @@ export default function HealthPage() {
             <SleepStagesChart data={whoopDays} days={trendDays} />
             <StepsChart data={whoopDays} days={trendDays} />
           </div>
+
+          {observed.length > 0 && (
+            <section className="mt-8" aria-labelledby="patterns-title">
+              <h2 id="patterns-title" className="h2">Was zusammen auftritt</h2>
+              <ul className="mt-3 max-w-3xl space-y-2 text-[15px] leading-relaxed">
+                {observed.map(p => <li key={p.key} className={p.clear ? '' : 'text-secondary'}>{patternText(p)}</li>)}
+              </ul>
+              <p className="mt-3 max-w-3xl text-xs leading-relaxed text-muted">
+                Aus den letzten 90 Tagen. Das zeigt einen Zusammenhang, keine Ursache. WHOOP rechnet den Schlaf selbst in die Erholung ein.
+              </p>
+            </section>
+          )}
 
           <h2 className="h2 mt-8">Vitalwerte</h2>
           <div className="grid md:grid-cols-3 gap-5 mt-3">
@@ -164,170 +158,62 @@ export default function HealthPage() {
   );
 }
 
-type Tone = 'good' | 'ok' | 'bad' | 'neutral';
-type MetricIcon = (p: { size?: number }) => JSX.Element;
+const COMPARED: { key: BodyMetric; label: string; unit: string; digits: number; better: 'higher' | 'lower' | null }[] = [
+  { key: 'recovery', label: 'Erholung', unit: ' %', digits: 0, better: 'higher' },
+  { key: 'sleepHours', label: 'Schlaf', unit: ' h', digits: 1, better: 'higher' },
+  { key: 'hrv', label: 'HRV', unit: ' ms', digits: 0, better: 'higher' },
+  { key: 'rhr', label: 'Ruhepuls', unit: ' bpm', digits: 0, better: 'lower' },
+  // A running day has only part of its strain, so the last full day is compared.
+  { key: 'strain', label: 'Belastung', unit: '', digits: 1, better: null },
+];
 
-const TONE: Record<Tone, { color: string; Icon: MetricIcon }> = {
-  good: { color: '#7ba888', Icon: IconCheck },
-  ok: { color: '#e8a33d', Icon: IconMinus },
-  bad: { color: '#c97b5a', Icon: IconWarning },
-  neutral: { color: 'rgba(255,255,255,0.4)', Icon: IconMinus },
-};
-
-function cap(s: string) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
-
-function formatValue(value?: number, suffix = '') {
-  if (value == null) return '–';
-  const num = suffix === 'h' ? value.toFixed(1) : String(Math.round(value));
-  return suffix ? `${num} ${suffix}` : num;
+function dayBefore(date: string) {
+  return new Date(Date.parse(`${date}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
 }
 
-// Personal analysis: compare today's value to the user's own average/baseline and
-// state whether it's above/below and in the optimal range.
-function analyze(opts: {
-  value?: number; avg?: number; unit?: string; digits?: number;
-  zoneLabel?: string; optimalNote: string; avgLabel?: string;
-}): { text: string; sub: string } {
-  const { value, avg: a, unit = '', digits = 0, zoneLabel, optimalNote, avgLabel = 'Ø' } = opts;
-  if (value == null) return { text: 'Noch kein Wert.', sub: optimalNote };
-  const f = (n: number) => (digits ? n.toFixed(digits) : String(Math.round(n)));
-  let trend = '';
-  if (a != null) {
-    const d = value - a;
-    trend = Math.abs(d) < (digits ? 0.15 : 0.5)
-      ? 'genau auf deinem Schnitt'
-      : `${f(Math.abs(d))}${unit} ${d > 0 ? 'über' : 'unter'} deinem Schnitt`;
-  }
-  const parts = [trend, zoneLabel].filter(Boolean) as string[];
-  const text = parts.length ? cap(parts.join(' – ')) + '.' : '';
-  const sub = a != null
-    ? `Heute ${f(value)}${unit} · ${avgLabel} ${f(a)}${unit} · ${optimalNote}`
-    : `Heute ${f(value)}${unit} · ${optimalNote}`;
-  return { text, sub };
-}
-
-function HealthSummary({ days }: { days: WhoopDay[] }) {
-  const last = mergeCurrentDay(days);
-  const recAvg = avg(days.map(d => d.recovery));
-  const hrvAvg = avg(days.map(d => d.hrv));
-  const sleepAvg = avg(days.map(d => d.sleepHours));
-  const strainAvg = avg(days.map(d => d.strain));
-  const r = last?.recovery, s = last?.sleepHours, st = last?.strain, h = last?.hrv;
-
-  const recZone = (v: number) => v >= 67 ? 'grüner Bereich' : v >= 34 ? 'mittlerer Bereich' : 'roter Bereich';
-  const sleepZone = (v: number) => v >= 7 ? 'genug Schlaf' : v >= 6 ? 'etwas knapp' : 'zu wenig';
-
-  const notes = [
-    {
-      label: 'Recovery', value: r, suffix: '%', icon: IconBattery,
-      tone: (r == null ? 'neutral' : r >= 67 ? 'good' : r >= 34 ? 'ok' : 'bad') as Tone,
-      ...analyze({ value: r, avg: recAvg, unit: ' %', zoneLabel: r == null ? undefined : recZone(r), optimalNote: 'optimal ab 67 %' }),
-    },
-    {
-      label: 'Schlaf', value: s, suffix: 'h', icon: IconMoon,
-      tone: (s == null ? 'neutral' : s >= 7 ? 'good' : s >= 6 ? 'ok' : 'bad') as Tone,
-      ...analyze({ value: s, avg: sleepAvg, unit: ' h', digits: 1, zoneLabel: s == null ? undefined : sleepZone(s), optimalNote: 'Ziel 7–9 h' }),
-    },
-    {
-      label: 'Belastung', value: st, suffix: '', icon: IconBolt,
-      // Strain is judged against your recovery, not a fixed threshold.
-      tone: (st == null ? 'neutral' : (r != null && r < 34 && st >= 14) ? 'bad' : 'neutral') as Tone,
-      ...analyze({
-        value: st, avg: strainAvg, unit: '',
-        zoneLabel: st == null ? undefined
-          : (r != null && r < 34 && st >= 14) ? 'hoch für deine Recovery'
-          : (r != null && r >= 67) ? 'Recovery trägt das'
-          : 'im üblichen Rahmen',
-        optimalNote: 'Skala 0–21',
-      }),
-    },
-    {
-      label: 'HRV', value: h, suffix: 'ms', icon: IconActivity,
-      tone: (h == null || hrvAvg == null ? 'neutral' : h >= hrvAvg ? 'good' : 'ok') as Tone,
-      // The average IS the baseline here, so the trend line already says it all.
-      ...analyze({ value: h, avg: hrvAvg, unit: ' ms', optimalNote: 'höher = besser erholt', avgLabel: 'Basis' }),
-    },
-  ];
+/** Each value next to the person's own last 30 days, with the day it was measured on. */
+function BaselineCard({ days, today, loading }: { days: WhoopDay[]; today: string; loading: boolean }) {
+  const yesterday = dayBefore(today);
+  const rows = COMPARED.map(metric => ({ ...metric, result: baseline(days, metric.key, metric.key === 'strain' ? yesterday : today) }));
+  const number = (value: number, digits: number) => value.toLocaleString('de-AT', { minimumFractionDigits: digits, maximumFractionDigits: digits });
   return (
-    <div className="card">
-      <div className="label mb-3">Auswertung heute · Vergleich mit deinem verfügbaren Verlauf</div>
-      <div className="grid md:grid-cols-4 gap-3">
-        {notes.map(n => {
-          const t = TONE[n.tone];
+    <section className={`card ${loading ? 'animate-pulse' : ''}`} aria-labelledby="baseline-title">
+      <h2 id="baseline-title" className="text-sm font-semibold">Im Vergleich zu deinen letzten 30 Tagen</h2>
+      <dl className="mt-3 divide-y divide-white/[0.06]">
+        {rows.map(({ key, label, unit, digits, better, result }) => {
+          const good = result?.level === better;
+          const tone = !result?.level || result.level === 'usual' || !better ? 'text-secondary' : good ? 'text-[var(--sage-2)]' : 'text-[var(--amber)]';
+          const when = !result || result.date === today ? '' : result.date === yesterday ? 'gestern' : new Date(`${result.date}T12:00:00Z`).toLocaleDateString('de-AT', { weekday: 'long', timeZone: 'UTC' });
           return (
-            <div key={n.label} className="rounded-card border border-border p-3 overflow-hidden relative" style={{ background: 'rgba(255,255,255,0.02)' }}>
-              <div className="flex items-start justify-between gap-3">
-                {/* metric icon + label = what it's about */}
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="grid h-7 w-7 shrink-0 place-items-center rounded-[9px] bg-elevated shadow-[var(--lip)] text-white/55">
-                    <n.icon size={15} />
-                  </span>
-                  <span className="text-xs font-semibold text-white/40 truncate">{n.label}</span>
-                </div>
-                {/* status badge = how good at a glance */}
-                <span
-                  className="grid h-7 w-7 shrink-0 place-items-center rounded-full border"
-                  style={{ borderColor: `${t.color}55`, color: t.color, background: `${t.color}14` }}
-                  aria-hidden
-                >
-                  <t.Icon size={14} />
-                </span>
-              </div>
-              <div className="text-2xl font-semibold mt-3" style={{ color: 'var(--color-text-primary, #f5f2f0)' }}>{formatValue(n.value, n.suffix)}</div>
-              <p className="text-primary text-sm mt-2">{n.text}</p>
-              <p className="text-secondary text-xs mt-1 leading-relaxed">{n.sub}</p>
+            <div key={key} className="grid grid-cols-[1fr_auto] items-baseline gap-x-3 py-2.5 sm:flex">
+              <dt className="text-sm text-secondary sm:w-24 sm:shrink-0">{label}{when && <span className="ml-1.5 text-xs text-muted sm:ml-0 sm:block">{when}</span>}</dt>
+              <dd className="text-lg font-semibold tabular-nums sm:w-20 sm:shrink-0">{result ? `${number(result.value, digits)}${unit}` : '–'}</dd>
+              <dd className={`col-span-2 min-w-0 text-sm tabular-nums ${tone}`}>
+                {!result ? 'keine aktuelle Messung'
+                  : result.average == null ? 'noch zu wenige Tage zum Vergleichen'
+                    : result.level === 'usual' ? `wie üblich (Ø ${number(result.average, digits)}${unit})`
+                      : `${number(Math.abs(result.delta!), digits)}${unit === ' %' ? ' Punkte' : unit} ${result.delta! > 0 ? 'über' : 'unter'} deinem Schnitt von ${number(result.average, digits)}${unit}`}
+              </dd>
             </div>
           );
         })}
-      </div>
-    </div>
+      </dl>
+    </section>
   );
 }
 
-// Staleness-aware: a value is never carried forward past the freshness window,
-// so a stalled WHOOP sync shows "no current data" rather than a week-old value.
-function mergeCurrentDay(days: WhoopDay[]): WhoopDay | null {
-  return mergeCurrentDaily(days);
-}
-
-
-function avg(xs: (number | undefined)[]) {
-  const a = xs.filter((x): x is number => typeof x === 'number');
-  return a.length ? a.reduce((s, x) => s + x, 0) / a.length : undefined;
-}
-function lastCalendarDays(days: WhoopDay[], count: number) {
-  const latest = days.map(d => d.date).sort().at(-1);
-  if (!latest) return [];
-  const from = Date.parse(`${latest}T00:00:00Z`) - (count - 1) * 86400000;
-  return days.filter(d => Date.parse(`${d.date}T00:00:00Z`) >= from);
-}
 function BodyMetricCard({ weight }: { weight?: number }) {
   return (
     <div className="card">
       <div className="flex items-center justify-between mb-3">
-        <span className="label">Gewicht aus WHOOP</span>
+        <span className="label">Gewicht</span>
       </div>
       <div className="text-3xl font-semibold text-primary">
         {weight != null ? `${weight.toLocaleString('de-DE')} kg` : '–'}
       </div>
       <p className="text-secondary text-xs mt-3 leading-relaxed">
-        WHOOP stellt per API nur die aktuellen Body Measurements bereit, keine historische Gewichtsreihe. Ab jetzt wird der aktuelle Wert bei jedem Sync gespeichert; echte Rückhistorie kann die WHOOP API hier nicht nachliefern.
+        Aus WHOOP. Ältere Werte liefert WHOOP nicht nach, gespeichert wird ab dem ersten Abgleich.
       </p>
-    </div>
-  );
-}
-function AvgRow({ label, value, color, icon: Icon }: { label: string; value: string; color?: string; icon?: MetricIcon }) {
-  return (
-    <div className="flex items-center justify-between gap-3 py-4 px-1">
-      <span className="label text-xs flex items-center gap-2">
-        {Icon && (
-          <span className="grid h-6 w-6 place-items-center rounded-[8px] bg-elevated shadow-[var(--lip)] text-white/50">
-            <Icon size={13} />
-          </span>
-        )}
-        {label}
-      </span>
-      <span className="text-xl font-semibold tabular-nums" style={{ color: color ?? 'var(--color-text-primary, #f5f2f0)' }}>{value}</span>
     </div>
   );
 }

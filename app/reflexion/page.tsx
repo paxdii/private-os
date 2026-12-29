@@ -1,18 +1,18 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatedTabs } from '@/components/AnimatedTabs';
-import { awardXP } from '@/components/XPBar';
-import { weeklyReflectionXP } from '@/lib/xp';
+import { appToday } from '@/lib/date';
 import { bustCache, fetchCached } from '@/lib/fetchCache';
+import { isoWeekKey } from '@/lib/habits';
+import { IconChevronDown } from '@/components/icons';
+import { announceXP, postJson } from '@/lib/habitsClient';
 import { ReflectionExport } from '@/components/ReflectionExport';
-import { GoalsPanel } from '@/components/GoalsPanel';
+import { WeekReviewCard } from '@/components/WeekReviewCard';
 
 type Entry = { id: string; date: string; title: string; text: string; type?: 'Woche' | 'Monat' | 'Tag'; period?: string };
-type Tab = 'week' | 'goals';
 
+const DRAFT_KEY = 'reflexion-draft';
 const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
 export default function ReflexionPage() {
-  const [tab, setTab] = useState<Tab>('week');
   const [entries, setEntries] = useState<Entry[]>([]);
   const [nextCursor, setNextCursor] = useState<string | undefined>();
   const [hasMore, setHasMore] = useState(false);
@@ -24,15 +24,8 @@ export default function ReflexionPage() {
   // Jump to a past period instead of paging through everything. '' = alle.
   const [period, setPeriod] = useState('');
 
-  // Deep-link support: /reflexion?tab=goals lands directly on the Ziele switch.
-  useEffect(() => {
-    const t = new URLSearchParams(window.location.search).get('tab');
-    if (t === 'goals' || t === 'week') setTab(t as Tab);
-  }, []);
-
-  useEffect(() => { if (tab !== 'goals') reload(true, false); }, [tab, period]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { reload(true, false); }, [period]); // eslint-disable-line react-hooks/exhaustive-deps
   async function reload(reset = true, fresh = false) {
-    if (tab === 'goals') return;
     if (reset) setLoading(true);
     else setLoadingMore(true);
     try {
@@ -70,48 +63,31 @@ export default function ReflexionPage() {
       <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
         <div>
           <h1 className="h1">Reflexion</h1>
-          <p className="text-secondary text-sm mt-1">Wöchentliche Notizen & Ziele</p>
+          
         </div>
         <div className="control-row">
-          {/* Keep export on desktop so the tabs have room on a phone. */}
-          {tab !== 'goals' && (
-            <button className="btn-ghost text-sm hidden md:inline-flex" onClick={() => setShowExport(true)}>
-              Exportieren
-            </button>
-          )}
-          <AnimatedTabs<Tab>
-            tabs={[
-              { value: 'week', label: 'Wöchentlich' },
-              { value: 'goals', label: 'Ziele' },
-            ]}
-            value={tab}
-            onChange={setTab}
-          />
+          <button className="btn-ghost text-sm hidden md:inline-flex" onClick={() => setShowExport(true)}>
+            Exportieren
+          </button>
         </div>
       </div>
 
-      {tab !== 'goals' && (
-        <ReflectionExport
-          open={showExport}
-          onClose={() => setShowExport(false)}
-          type="Woche"
-          typeLabel="Woche"
-        />
-      )}
+      <ReflectionExport
+        open={showExport}
+        onClose={() => setShowExport(false)}
+        type="Woche"
+        typeLabel="Woche"
+      />
 
-      {tab !== 'goals' && error && (
+      {error && (
         <div className="notice notice--error mt-4">
           <p className="text-red text-sm">{enabled ? error : 'Reflect-DB ist noch nicht korrekt verbunden.'}</p>
           {!enabled && <p className="text-secondary text-xs mt-2">{error}</p>}
         </div>
       )}
 
-      {tab === 'goals' ? (
-        <GoalsPanel />
-      ) : (
-        <WeekTab entries={entries.filter(isWeekEntry)} loading={loading} loadingMore={loadingMore} hasMore={hasMore} reload={reload} filtered={!!period} />
-      )}
-      {tab !== 'goals' && <PeriodPicker period={period} onChange={setPeriod} count={entries.length} loading={loading} />}
+      <WeekTab entries={entries.filter(isWeekEntry)} loading={loading} loadingMore={loadingMore} hasMore={hasMore} reload={reload} filtered={!!period} />
+      <PeriodPicker period={period} onChange={setPeriod} count={entries.length} loading={loading} />
     </main>
   );
 }
@@ -229,7 +205,29 @@ function WeekTab({
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; title: string; text: string } | null>(null);
-  const [selectedWeek, setSelectedWeek] = useState(() => weekInputValue(new Date()));
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [savedCount, setSavedCount] = useState(0);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [selectedWeek, setSelectedWeek] = useState(() => isoWeekKey(appToday()));
+
+  // An unsaved text survives closing the app. It lives only on this device and
+  // is removed as soon as it is saved or emptied.
+  const restored = useRef(false);
+  useEffect(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
+      if (stored?.title || stored?.text) { setDraftTitle(stored.title || ''); setDraft(stored.text || ''); }
+    } catch { /* storage may be blocked */ }
+    restored.current = true;
+  }, []);
+  useEffect(() => {
+    if (!restored.current) return;
+    try {
+      if (draftTitle || draft) localStorage.setItem(DRAFT_KEY, JSON.stringify({ title: draftTitle, text: draft }));
+      else localStorage.removeItem(DRAFT_KEY);
+    } catch { /* storage may be blocked */ }
+  }, [draftTitle, draft]);
+
   const selectedWeekEnd = useMemo(() => toISODate(sundayOfISOWeek(selectedWeek)), [selectedWeek]);
 
   // Insert translated text at the caret in the draft textarea (not appended at
@@ -270,61 +268,53 @@ function WeekTab({
     const title = draftTitle.trim();
     if (!title || !draft.trim()) return;
     setSaving(true);
+    setStatus(null);
     try {
-      const res = await fetch('/api/reflect', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ title, text: draft, date: selectedWeekEnd, type: 'Woche' }),
-      });
-      if (!res.ok) throw new Error('weekly_reflection_save_failed');
-      await markWeeklyReflectionHabit(selectedWeekEnd);
-      await awardXP('weekly_reflection', weeklyReflectionXP(), selectedWeekEnd, `${selectedWeek}:weekly_reflection`);
+      const saved = await postJson<{ ok: true; xp?: { source: string; xp: number }[]; notice?: string }>(
+        '/api/reflect', { title, text: draft, date: selectedWeekEnd, type: 'Woche' });
       setDraftTitle('');
       setDraft('');
+      bustCache('/api/habits');
+      bustCache('/api/review');
+      setSavedCount((count) => count + 1);
+      announceXP(saved.xp);
+      setStatus({ ok: !saved.notice, text: saved.notice ?? 'In Notion gespeichert.' });
       reload(true, true);
+    } catch (e) {
+      setStatus({ ok: false, text: `Nicht gespeichert, dein Text bleibt hier stehen. ${e instanceof Error ? e.message : ''}` });
     } finally { setSaving(false); }
-}
+  }
 
-async function markWeeklyReflectionHabit(date: string) {
-  // Mark the weekly reflexion habit on EVERY day of the week (no gaps in Notion).
-  const res = await fetch('/api/habits/week', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ date, reflexion: true }),
-  });
-  if (!res.ok) throw new Error('weekly_reflection_habit_save_failed');
-}
-
-async function saveEdit() {
+  async function saveEdit() {
     if (!editing) return;
     setSaving(true);
+    setEditError(null);
     try {
-      await fetch('/api/reflect', {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(editing),
-      });
+      await postJson('/api/reflect', editing, 'PATCH');
       setEditing(null);
       reload(true, true);
+    } catch (e) {
+      setEditError(`Nicht gespeichert. ${e instanceof Error ? e.message : ''}`);
     } finally { setSaving(false); }
   }
 
   return (
-    <div className="mt-6 grid grid-cols-1 lg:grid-cols-3 gap-5">
-      <div className="lg:col-span-2 space-y-5">
+    <div className="mt-6 grid grid-cols-1 gap-5 lg:grid-cols-3 lg:grid-rows-[auto_1fr]">
+      <div className="space-y-5 lg:col-span-2 lg:row-span-2">
         {/* Composer */}
         <div className="card">
           <div className="flex items-center justify-between mb-3">
-            <span className="label">Neue Reflexion</span>
+            <h2 className="h2">Neue Reflexion</h2>
             <WeekPicker value={selectedWeek} onChange={setSelectedWeek} />
           </div>
-          <div className="mb-3 text-xs text-secondary">
+          <div className="mb-3 text-sm text-secondary">
             Wird für Sonntag, {formatDate(selectedWeekEnd)} gespeichert.
           </div>
           <input
             value={draftTitle}
             onChange={(e) => setDraftTitle(e.target.value)}
             placeholder="Titel deiner Wochenreflexion"
+            aria-label="Titel"
             className="input text-sm mb-3"
           />
           <textarea
@@ -332,10 +322,12 @@ async function saveEdit() {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder="Wie war deine Woche? Was beschäftigt dich gerade?"
+            aria-label="Text der Wochenreflexion"
             rows={6}
             className="input resize-none leading-relaxed"
           />
-          <div className="flex justify-end mt-3">
+          <div className="flex flex-wrap items-center justify-end gap-3 mt-3">
+            <p role="status" className={`mr-auto text-sm ${status?.ok === false ? 'text-red' : 'text-secondary'}`}>{status?.text}</p>
             <button onClick={save} disabled={saving || !draftTitle.trim() || !draft.trim()} className="btn btn-primary disabled:opacity-50">
               {saving ? 'Speichern…' : 'In Notion speichern'}
             </button>
@@ -371,15 +363,18 @@ async function saveEdit() {
                             onChange={(ev) => setEditing({ ...editing, text: ev.target.value })}
                             className="input resize-none leading-relaxed"
                           />
+                          {editError && <p role="alert" className="mt-2 text-sm text-red">{editError}</p>}
                           <div className="flex justify-end gap-2 mt-3">
-                            <button onClick={() => setEditing(null)} className="btn-ghost">Abbrechen</button>
+                            <button onClick={() => { setEditing(null); setEditError(null); }} className="btn-ghost">Abbrechen</button>
                             <button onClick={saveEdit} disabled={saving} className="btn btn-primary">Speichern</button>
                           </div>
                         </div>
                       ) : (
+                        <>
                         <button
                           type="button"
                           onClick={() => setOpen(isOpen ? null : e.id)}
+                          aria-expanded={isOpen}
                           className="block w-full text-left"
                         >
                           <div className="flex items-baseline justify-between gap-3">
@@ -389,23 +384,16 @@ async function saveEdit() {
                             <span className="text-secondary text-xs shrink-0">{formatDate(e.date)}</span>
                           </div>
                           {!isOpen && e.text && <p className="text-secondary text-sm mt-2 line-clamp-2">{markdownPreview(e.text)}</p>}
-                          {isOpen && (
-                            <div className="mt-3">
-                              <MarkdownText text={e.text} />
-                              <div className="flex justify-end mt-3">
-                                <span
-                                  onClick={(ev) => {
-                                    ev.stopPropagation();
-                                    setEditing({ id: e.id, title: e.title, text: e.text });
-                                  }}
-                                  className="btn-ghost text-xs"
-                                >
-                                  Bearbeiten
-                                </span>
-                              </div>
-                            </div>
-                          )}
                         </button>
+                        {isOpen && (
+                          <div className="mt-3">
+                            <MarkdownText text={e.text} />
+                            <div className="flex justify-end mt-3">
+                              <button type="button" className="btn-ghost btn-sm" onClick={() => setEditing({ id: e.id, title: e.title, text: e.text })}>Bearbeiten</button>
+                            </div>
+                          </div>
+                        )}
+                        </>
                       )}
                     </li>
                   );
@@ -423,12 +411,16 @@ async function saveEdit() {
         )}
       </div>
 
-      <aside>
-        <div className="space-y-3">
-          <ReflectOverview entries={entries} />
-          <TranslateCard onInsert={insertIntoDraft} />
-        </div>
-      </aside>
+      {/* On the phone the numbers come first: they are what the text is about. */}
+      <div className="order-first lg:order-none">
+        <WeekReviewCard
+          key={savedCount}
+          monday={toISODate(addDays(sundayOfISOWeek(selectedWeek), -6))}
+          written={entries.some((e) => !!e.date && isoWeekKey(e.date) === selectedWeek)}
+          onInsert={(text) => insertIntoDraft(draft.trim() && !draft.endsWith('\n') ? `\n${text}\n` : `${text}\n`)}
+        />
+      </div>
+      <aside><TranslateCard onInsert={insertIntoDraft} /></aside>
     </div>
   );
 }
@@ -459,50 +451,6 @@ function MarkdownText({ text }: { text: string }) {
         if (block.type === 'p') return <p key={index} className="whitespace-pre-wrap">{block.text}</p>;
         return null;
       })}
-    </div>
-  );
-}
-
-function ReflectOverview({ entries }: { entries: Entry[] }) {
-  const now = new Date();
-  const currentWeekDone = entries.some(e => sameWeek(e.date));
-  const weekDue = endOfWeek(now);
-  return (
-    <div className="card">
-      <div className="label mb-3">Übersicht</div>
-      <div className="space-y-3">
-        <Row k="Aktuelle Woche" v={`KW ${weekNumber(now)}`} />
-        <Row k="Fällig" v={formatDate(toISODate(weekDue))} />
-        <StatusNote tone={currentWeekDone ? 'done' : 'open'} text={currentWeekDone ? 'Diese Woche ist reflektiert.' : dueTextForWeek(weekDue)} />
-      </div>
-    </div>
-  );
-}
-
-function StatusNote({ tone, text }: { tone: 'done' | 'open' | 'soon'; text: string }) {
-  const styles = {
-    done: {
-      borderColor: '#7ba88844',
-      background: 'rgba(34, 197, 94, 0.08)',
-      color: '#7ba888',
-    },
-    open: {
-      borderColor: '#e8a33d55',
-      background: 'rgba(245, 200, 66, 0.08)',
-      color: '#e8a33d',
-    },
-    soon: {
-      borderColor: '#7d93b055',
-      background: 'rgba(74, 158, 255, 0.08)',
-      color: '#7d93b0',
-    },
-  }[tone];
-  return (
-    <div
-      className="rounded-card border px-3 py-2 text-xs"
-      style={styles}
-    >
-      {text}
     </div>
   );
 }
@@ -586,7 +534,7 @@ function TranslateCard({ onInsert }: { onInsert?: (text: string) => void } = {})
       />
       {loading && <p className="text-secondary text-xs mt-2">Übersetze…</p>}
       {result && (
-        <div className="mt-3 rounded-card border border-border bg-base p-3 text-sm leading-relaxed">
+        <div className="inset mt-3 p-3 text-sm leading-relaxed">
           {result}
           {onInsert && (
             <div className="flex justify-end mt-3">
@@ -666,14 +614,6 @@ function markdownPreview(text: string) {
     .join(' ');
 }
 
-function Row({ k, v }: { k: string; v: string }) {
-  return (
-    <div className="flex items-center justify-between">
-      <span className="text-secondary">{k}</span>
-      <span className="font-semibold">{v}</span>
-    </div>
-  );
-}
 function formatDate(d: string) {
   if (!d) return '';
   const [y, m, day] = d.split('-');
@@ -702,7 +642,7 @@ function WeekPicker({ value, onChange }: { value: string; onChange: (v: string) 
   }, [open]);
 
   const weeks = useMemo(() => buildMonthWeeks(view.y, view.m), [view]);
-  const todayWeek = weekInputValue(new Date());
+  const todayWeek = isoWeekKey(appToday());
   const dayShort = (d: Date) => `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`;
 
   function shiftMonth(delta: number) {
@@ -717,13 +657,15 @@ function WeekPicker({ value, onChange }: { value: string; onChange: (v: string) 
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="chip bg-transparent text-secondary outline-none hover:border-brand/50 focus:border-brand/50 flex items-center gap-2"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        className="btn-ghost btn-sm flex items-center gap-2"
       >
         <span>KW {value.slice(6)} · {dayShort(selMonday)}–{dayShort(selSunday)}</span>
-        <span className="text-[10px]" aria-hidden>▾</span>
+        <IconChevronDown size={14} className="text-muted" />
       </button>
       {open && (
-        <div className="absolute right-0 z-20 mt-2 w-[280px] rounded-card border border-border bg-elevated p-3 shadow-xl">
+        <div className="absolute right-0 z-20 mt-2 w-[280px] rounded-card sheet-lg p-3">
           <div className="flex items-center justify-between mb-3">
             <button type="button" onClick={() => shiftMonth(-1)} className="btn-ghost px-2 py-1 text-sm" aria-label="Vorheriger Monat">←</button>
             <span className="text-sm font-semibold">{MONTHS[view.m]} {view.y}</span>
@@ -798,9 +740,6 @@ function weekNumber(d: Date) {
   const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
   return Math.ceil((((date.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
 }
-function weekKey(d: Date) {
-  return `${d.getFullYear()}-W${String(weekNumber(d)).padStart(2, '0')}`;
-}
 function weekInputValue(d: Date) {
   const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
   date.setUTCDate(date.getUTCDate() + 4 - (date.getUTCDay() || 7));
@@ -820,29 +759,8 @@ function sundayOfISOWeek(value: string) {
   sunday.setDate(monday.getDate() + 6);
   return sunday;
 }
-function sameWeek(iso: string) {
-  if (!iso) return false;
-  return weekNumber(new Date(iso)) === weekNumber(new Date()) && new Date(iso).getFullYear() === new Date().getFullYear();
-}
-function endOfWeek(d: Date) {
-  const end = new Date(d);
-  const dow = (end.getDay() + 6) % 7;
-  end.setDate(end.getDate() - dow + 6);
-  return end;
-}
 function toISODate(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-function startOfDay(d: Date) {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
-}
-function dueTextForWeek(due: Date) {
-  const today = startOfDay(new Date());
-  const dueDay = startOfDay(due);
-  const daysLeft = Math.ceil((dueDay.getTime() - today.getTime()) / 86400000);
-  if (daysLeft <= 0) return 'Diese Woche noch keine Reflexion. Heute ist sie fällig.';
-  if (daysLeft === 1) return 'Diese Woche noch keine Reflexion. Morgen ist sie fällig.';
-  return `Diese Woche noch keine Reflexion. Fällig am Sonntag, ${formatDate(toISODate(due))}.`;
 }
 function isWeekEntry(e: Entry) {
   return e.type === 'Woche';
